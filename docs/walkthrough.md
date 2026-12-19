@@ -1,4 +1,5 @@
 <!--
+ fileVersion: [1] 19-12-2026 - 08:49
     parserDSMR - walkthrough of one telegram from UART bytes to the result callback
     Copyright (C) 2026  Willem Aandewiel (mrWheel)
 
@@ -93,7 +94,7 @@ M-Bus readings carry the channel in the OBIS code (`0-1:24.2.1` has channel
 1). The channel must be declared in the configuration device table; a
 published `0-n:24.1.0` value that contradicts the declared type produces a
 `DSMR_DIAG_MBUS_TYPE_MISMATCH` diagnostic alongside the accepted result,
-and an undeclared channel follows the unknown-field policy. Two device
+and an undeclared channel still decodes its profile-defined fields (the unknown-field policy applies only to codes outside the profile table). Two device
 numberings are accepted for `0-n:24.1.0`: the Dutch DSMR numbering
 (1=gas, 2=water, 3=heat) and the EN 13757-3 numbering documented in the
 European P1 OBIS overview and the Luxembourg example (3=gas, 4=heat,

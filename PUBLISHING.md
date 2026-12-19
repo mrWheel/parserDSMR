@@ -1,5 +1,5 @@
 <!--
- fileVersion: [3] 22-11-2026 - 07:45
+ fileVersion: [4] 19-12-2026 - 08:49
 
  PUBLISHING.md - how to publish a component to the ESP Component Registry.
  Copyright (C) 2026 Willem Aandewiel (mrWheel)
@@ -58,7 +58,7 @@ compote component upload --name parserDSMR --namespace mrwheel
 To install the released component from another ESP-IDF project, run:
 
 ```sh
-idf.py add-dependency "mrwheel/parserDSMR^0.9.2"
+idf.py add-dependency "mrwheel/parserDSMR^0.10.0"
 ```
 
 Use the actual namespace and release version. Keep Registry credentials

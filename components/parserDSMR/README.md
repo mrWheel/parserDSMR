@@ -35,7 +35,7 @@ task and feeds it. Built and tested for the ESP32-S3.
 ## Installing the component
 
 ```sh
-idf.py add-dependency "mrwheel/parserDSMR^0.9.2"
+idf.py add-dependency "mrwheel/parserDSMR^0.10.0"
 ```
 
 Include `dsmr_parser.h` for the portable core and `dsmr_uart_esp32.h` for

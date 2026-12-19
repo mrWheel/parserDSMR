@@ -1,4 +1,5 @@
 <!--
+ fileVersion: [1] 19-12-2026 - 08:49
     parserDSMR - test approach, fixture material and the latest host-test run
     Copyright (C) 2026  Willem Aandewiel (mrWheel)
 
@@ -49,10 +50,10 @@ projectPrompt.md section 7.
 $ cd test/host && make run
 cc -std=c11 -Wall -Wextra -Wpedantic -Werror -g -fsanitize=address,undefined ...
 ./test_dsmr
-2154 checks, 0 failures
+2161 checks, 0 failures
 ```
 
-Result: **2154 checks, 0 failures** (2026-11-22). No `FAIL` lines were
+Result: **2161 checks, 0 failures** (2026-12-19). No `FAIL` lines were
 printed. This run re-verified the sources after the GPL license notice was
 added to every `.c` and `.h` file; the change is comment-only and the
 regenerated fixture header carries byte-identical telegram data, and after

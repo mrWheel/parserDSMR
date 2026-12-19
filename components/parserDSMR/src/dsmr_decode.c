@@ -411,14 +411,14 @@ static bool decodeLine(DecodeContext *ctx, char *line, size_t lineLength, size_t
   }
 
   uint8_t channel = channelFromObis(obis);
-  const dsmrFieldDefinition *definition = dsmrProfileFindField(ctx->profile, obis);
 
-  //-- A channel published by the meter but absent from the declared table
-  //-- follows the unknown-field policy.
-  if ((channel != 0u) && (findDeclaredDevice(ctx->input->config, channel) == NULL))
-  {
-    definition = NULL;
-  }
+  //-- The profile field table decides whether a line decodes: an M-Bus
+  //-- channel the application left undeclared (Auto mode) still publishes
+  //-- profile-defined fields, and those decode as known fields. The
+  //-- unknown-field policy applies to codes the active profile does not
+  //-- define at all; the declared device table only drives the expected-
+  //-- type mismatch diagnostic on 0-n:24.1.0 (issue #1).
+  const dsmrFieldDefinition *definition = dsmrProfileFindField(ctx->profile, obis);
 
   if (definition == NULL)
   {

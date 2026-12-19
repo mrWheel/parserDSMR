@@ -1,4 +1,5 @@
 <!--
+ fileVersion: [1] 19-12-2026 - 08:49
     parserDSMR - reusable C library that parses European DSMR/P1 smart-meter telegrams
     Copyright (C) 2026  Willem Aandewiel (mrWheel)
 
@@ -112,7 +113,7 @@ The component is **not yet published** to the ESP Component Registry (see
 [PUBLISHING.md](PUBLISHING.md); the manifest
 `components/parserDSMR/idf_component.yml` is prepared for release). Once
 published, install it with `idf.py add-dependency
-"mrwheel/parserDSMR^0.9.2"`. Until then there are two ways to use it in
+"mrwheel/parserDSMR^0.10.0"`. Until then there are two ways to use it in
 your own ESP-IDF project.
 
 **Option A — reference the checkout with EXTRA_COMPONENT_DIRS.** Add the
@@ -305,8 +306,9 @@ dsmrParserFeed(bytes)
 │   decode    │   resolved against the profile field tables (the single
 │ dsmr_decode │   place defining datatype and unit). Values are converted
 │ dsmr_value  │   without locale dependence; timestamps are calendar-
-└─────┬───────┘   validated; M-Bus channels are checked against the
-      │           declared device table; fields are named from the label
+└─────┬───────┘   validated; M-Bus fields decode on declared and
+      │           undeclared channels alike, the declared table driving only the
+      │           expected-type mismatch check; fields are named from the label
       ▼           table, else from the built-in defaults.
 ┌─────────────┐   one DSMR_EVENT_TELEGRAM with the ordered field array,
 │   events    │   or DSMR_EVENT_DIAGNOSTIC with reason + byte position.

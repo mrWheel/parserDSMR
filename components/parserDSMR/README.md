@@ -17,7 +17,7 @@
 -->
 
 <!--
- fileVersion: [2] 22-11-2026 - 07:45
+ fileVersion: [3] 19-12-2026 - 15:18
 -->
 
 # parserDSMR — DSMR/P1 smart-meter telegram parser
@@ -35,7 +35,7 @@ task and feeds it. Built and tested for the ESP32-S3.
 ## Installing the component
 
 ```sh
-idf.py add-dependency "mrwheel/parserDSMR^0.10.0"
+idf.py add-dependency "mrwheel/parserDSMR^1.0.0"
 ```
 
 Include `dsmr_parser.h` for the portable core and `dsmr_uart_esp32.h` for

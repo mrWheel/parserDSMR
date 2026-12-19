@@ -1,5 +1,5 @@
 <!--
- fileVersion: [1] 19-12-2026 - 08:49
+ fileVersion: [2] 19-12-2026 - 15:18
     parserDSMR - reusable C library that parses European DSMR/P1 smart-meter telegrams
     Copyright (C) 2026  Willem Aandewiel (mrWheel)
 
@@ -19,7 +19,7 @@
 
 # parserDSMR — DSMR/P1 smart-meter telegram parser
 
-**Date:** 2026-11-22 · **Build:** 12
+**Date:** 2026-12-19 · **Build:** 13
 
 parserDSMR is a reusable C library that reads and parses P1 telegrams from
 European (Dutch, Belgian, Hungarian, Swedish, Finnish, Lithuanian, Irish,
@@ -109,12 +109,10 @@ component directory. The component registers itself with
 `idf_component_register()` and pulls in `esp_driver_uart`,
 `esp_driver_gpio` and `esp_timer`.
 
-The component is **not yet published** to the ESP Component Registry (see
-[PUBLISHING.md](PUBLISHING.md); the manifest
-`components/parserDSMR/idf_component.yml` is prepared for release). Once
-published, install it with `idf.py add-dependency
-"mrwheel/parserDSMR^0.10.0"`. Until then there are two ways to use it in
-your own ESP-IDF project.
+The component is published to the ESP Component Registry (see
+[PUBLISHING.md](PUBLISHING.md)). Install it into your own ESP-IDF project
+with `idf.py add-dependency "mrwheel/parserDSMR^1.0.0"`. To build against
+the checkout instead, there are two ways.
 
 **Option A — reference the checkout with EXTRA_COMPONENT_DIRS.** Add the
 repository's `components/` directory to the search path in your project's
@@ -1165,7 +1163,8 @@ parserDSMR/
 - The Arduino packaging (`library.properties`, examples) follows the
   ESP-IDF release; `src/` is already the Arduino source directory and the
   public header provides C linkage.
-- Publishing to the ESP Component Registry is pending (manifest prepared).
+- Publishing to the ESP Component Registry is done: the component is
+  released as `mrwheel/parserdsmr` on the registry.
 
 ## License
 

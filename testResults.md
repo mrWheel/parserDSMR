@@ -1,5 +1,5 @@
 <!--
- fileVersion: [1] 19-12-2026 - 08:49
+ fileVersion: [2] 19-12-2026 - 15:18
     parserDSMR - test approach, fixture material and the latest host-test run
     Copyright (C) 2026  Willem Aandewiel (mrWheel)
 
@@ -19,7 +19,7 @@
 
 # parserDSMR — test results
 
-**Date:** 2026-11-22 · **Build:** 9
+**Date:** 2026-12-19 · **Build:** 10
 
 This file records how parserDSMR is tested, which telegrams are used as
 test material, and the result of the most recent run. It covers every
@@ -54,7 +54,11 @@ cc -std=c11 -Wall -Wextra -Wpedantic -Werror -g -fsanitize=address,undefined ...
 ```
 
 Result: **2161 checks, 0 failures** (2026-12-19). No `FAIL` lines were
-printed. This run re-verified the sources after the GPL license notice was
+printed. This run re-verified the sources for the v1.0.0 release:
+`PROG_VERSION` in `src/dsmr_parser.c`, the component manifest `version:`
+and both example-manifest `^version` specifiers were synchronized to
+1.0.0; the change is version-only and no parser behavior changed. The
+previous run re-verified the sources after the GPL license notice was
 added to every `.c` and `.h` file; the change is comment-only and the
 regenerated fixture header carries byte-identical telegram data, and after
 the portable sources moved into `components/parserDSMR/` as the

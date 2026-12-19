@@ -975,6 +975,69 @@ static void testMbusChannelAndDeviceType(void)
   CHECK(gasTime != NULL && gasTime->hasTimestamp && gasTime->timestamp.valid, "per-channel measurement time retained");
 }
 
+//-- An application that leaves an M-Bus channel undeclared (Auto mode) still
+//-- gets the channel's profile-defined fields decoded: the unknown-field
+//-- policy applies to codes the profile table does not define, not to
+//-- declared-device gating (issue #1).
+static void testUndeclaredMbusChannelDecodes(void)
+{
+  const dsmrFixture *fixture = &dsmrFixtures[1];
+  dsmrParser parser;
+  Collector collector;
+  dsmrParserConfig config;
+
+  memset(&config, 0, sizeof config);
+  config.countryCode = fixture->countryCode;
+  config.profileId = fixture->profileId;
+  config.mbusDevices = NULL;
+  config.mbusDeviceCount = 0u;
+  config.unknownFieldPolicy = DSMR_UNKNOWN_FIELD_RAW;
+
+  CHECK(dsmrParserInit(&parser, &config, workspace, sizeof workspace) == DSMR_OK, "init without declared M-Bus devices");
+  collectorReset(&collector);
+  feedAll(&parser, &collector, fixture->telegram, strlen(fixture->telegram), 1000, 0);
+  CHECK(collector.telegramCount == 1, "telegram with undeclared M-Bus channels accepted");
+  CHECK(collector.typeMismatchCount == 0, "undeclared channels never raise a type mismatch");
+
+  const dsmrTelegramField *gasReading = NULL;
+  const dsmrTelegramField *waterReading = NULL;
+
+  for (uint16_t index = 0u; index < collector.result.fieldCount; index++)
+  {
+    const dsmrTelegramField *field = &collector.result.fields[index];
+
+    if (strcmp(field->obis, "0-1:24.2.1") == 0)
+    {
+      gasReading = field;
+    }
+
+    if (strcmp(field->obis, "0-2:24.2.1") == 0)
+    {
+      waterReading = field;
+    }
+  }
+
+  CHECK(gasReading != NULL && gasReading->classification == DSMR_FIELD_CLASS_KNOWN, "undeclared channel gas reading decodes as a known field");
+  CHECK(gasReading != NULL && gasReading->value.kind == DSMR_VALUE_NUMBER && !gasReading->value.protocolInvalid, "undeclared channel gas reading is a number");
+  CHECK(waterReading != NULL && waterReading->classification == DSMR_FIELD_CLASS_KNOWN, "undeclared channel water reading decodes as a known field");
+
+  //-- A code the profile table does not define still follows the policy on
+  //-- an undeclared channel: raw text, classified unknown.
+  char frame[2048];
+  size_t length = buildFrame(frame, sizeof frame,
+                             "/TEST\r\n\r\n"
+                             "1-3:0.2.8(50)\n"
+                             "1-0:1.8.1(000001.000*kWh)\n"
+                             "0-1:99.99.9(123)\n");
+
+  collectorReset(&collector);
+  feedAll(&parser, &collector, frame, length, 2000, 0);
+  const dsmrTelegramField *unknownCode = findLocalField(&collector, "0-1:99.99.9");
+
+  CHECK(collector.telegramCount == 1 && unknownCode != NULL && unknownCode->classification == DSMR_FIELD_CLASS_UNKNOWN,
+        "code outside the profile table stays unknown on an undeclared channel");
+}
+
 static void testValueStatesAndTimestamps(void)
 {
   dsmrParser parser;
@@ -1474,6 +1537,7 @@ int main(void)
   testAutoProfileSelection();
   testUnknownMinorVersionOption();
   testMbusChannelAndDeviceType();
+  testUndeclaredMbusChannelDecodes();
   testValueStatesAndTimestamps();
   testFormatValue();
   testLfCompatibility();

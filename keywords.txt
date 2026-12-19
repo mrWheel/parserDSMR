@@ -19,6 +19,8 @@ dsmrMbusDevice	KEYWORD1
 dsmrProfile	KEYWORD1
 dsmrFieldDefinition	KEYWORD1
 dsmrFieldBlock	KEYWORD1
+dsmrUartArduino	KEYWORD1
+dsmrUartArduinoConfig	KEYWORD1
 
 #######################################
 # Functions (KEYWORD2)

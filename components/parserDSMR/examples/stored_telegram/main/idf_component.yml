@@ -5,4 +5,4 @@
 ## up through src/dsmr_parser.c is the single source of the version).
 
 dependencies:
-  mrwheel/parserDSMR: "^0.9.2"
+  mrwheel/parserDSMR: "^0.10.0"

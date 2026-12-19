@@ -13,7 +13,7 @@
 ## The registry tooling needs a static version: field here, so keep this
 ## value in sync with PROG_VERSION (without the leading 'v').
 
-version: "0.9.2"
+version: "0.10.0"
 license: "GPL-3.0-or-later"
 
 description: "Portable C11 DSMR/P1 smart-meter telegram parser with an ESP-IDF UART adapter, supporting Dutch DSMR 4.0/4.2/5.0, Belgian eMUCs and the documented European P1 OBIS profiles"

@@ -42,7 +42,7 @@
 //-- Library version. Kept in exactly one place; the version travels with the
 //-- source file headers (Date/Build) and with idf_component.yml. Callers read
 //-- it through dsmrParserVersion().
-static const char *PROG_VERSION = "v0.9.2";
+static const char *PROG_VERSION = "v0.10.0";
 
 //-- --------------------------------------------------------------------------
 //-- Small helpers

@@ -1,6 +1,6 @@
 {
   "name": "parserDSMR",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Platform-independent DSMR and P1 smart meter telegram parser with OBIS decoding, CRC validation, country profiles and M-Bus support.",
   "keywords": [
     "DSMR",

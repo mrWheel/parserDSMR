@@ -19,7 +19,7 @@
 //-- ==========================================================================
 //-- parserDSMR - DSMR/P1 telegram parser
 //-- File: src/dsmr_parser.c - public API, framing glue and event dispatch
-//-- Date: 2026-12-19 · Build: 10
+//-- Date: 2026-12-20 · Build: 11
 //--
 //-- The parser owns no memory of its own. The workspace is carved into the
 //-- telegram buffer, the field array, and the deep copies of the M-Bus
@@ -44,7 +44,7 @@
 //-- Library version. Kept in exactly one place; the version travels with the
 //-- source file headers (Date/Build) and with idf_component.yml. Callers read
 //-- it through dsmrParserVersion().
-static const char *PROG_VERSION = "v1.0.0";
+static const char *PROG_VERSION = "v1.0.1";
 
 //-- --------------------------------------------------------------------------
 //-- Small helpers

@@ -1,5 +1,5 @@
 <!--
- fileVersion: [3] 20-12-2026 - 09:54
+ fileVersion: [4] 20-12-2026 - 12:17
     parserDSMR - reusable C library that parses European DSMR/P1 smart-meter telegrams
     Copyright (C) 2026  Willem Aandewiel (mrWheel)
 
@@ -115,7 +115,7 @@ component directory. The component registers itself with
 
 The component is published to the ESP Component Registry (see
 [PUBLISHING.md](PUBLISHING.md)). Install it into your own ESP-IDF project
-with `idf.py add-dependency "mrwheel/parserDSMR^1.0.0"`. To build against
+with `idf.py add-dependency "mrwheel/parserDSMR^1.0.1"`. To build against
 the checkout instead, there are two ways.
 
 **Option A — reference the checkout with EXTRA_COMPONENT_DIRS.** Add the

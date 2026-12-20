@@ -24,7 +24,7 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 component="$root/components/parserDSMR"
-stage="$root/dist/platformio/parserDSMR"
+stage="${TMPDIR:-/tmp}/parserdsr-pio/parserDSMR"
 pio=${PIO:-$HOME/.venvs/parserdsr-pio/bin/pio}
 
 rm -rf "$stage"
@@ -89,10 +89,11 @@ EOF
 done
 
 echo "staged PlatformIO package at: $stage"
-find "$stage" -type f | sort
 
-# Pack from the staged directory; move the tarball next to the staged
-# directory so the package directory stays a pure library.
+# Pack from the staged directory. The tarball — the publishable artifact —
+# lands in the repository's dist/ folder; the staged directory itself stays
+# outside the repository tree so arduino-lint never sees its .ino examples.
+mkdir -p "$root/dist/platformio"
 (cd "$stage" && "$pio" pkg pack)
 mv "$stage"/parserDSMR-*.tar.gz "$root/dist/platformio/"
 ls -la "$root/dist/platformio/"

@@ -32,7 +32,7 @@ registration, public headers, C sources, registry README, LICENSE
   build before every release.
 - `library.properties` and `library.json` carry the same version. The
   simplest way to keep every field in sync is
-  `./scripts/prepare-release.sh X.Y.Z`; it updates all version fields from
+  `python3 scripts/release.py X.Y.Z`; it updates all version fields from
   `PROG_VERSION`, bumps the edited file headers, regenerates `src/` and
   verifies the result.
 - The CI workflow (`.github/workflows/ci.yml`) is green: host tests,
@@ -110,20 +110,29 @@ idf.py add-dependency "mrwheel/parserDSMR^1.0.0"
 Use the actual namespace and release version. Keep Registry credentials
 outside the project and its archives.
 
-## Preparing a release version
+## Preparing and publishing a release
 
-Run the release preparation script with the new semantic version:
+`scripts/release.py` is the single release tool. It synchronises the version
+across all three distributions, runs the full verification suite, records the
+results in `testResults.md` (one chapter per distribution) and — with
+`--publish` — publishes to all three channels:
 
 ```sh
-./scripts/prepare-release.sh 1.1.0
+# Prepare: sync the version, run all tests, record the results
+python3 scripts/release.py 1.1.0
+
+# After committing the result, publish to all three channels
+python3 scripts/release.py 1.1.0 --publish
 ```
 
-It validates the version, refuses a dirty working tree or a version that is
-not greater than the current one, synchronises `PROG_VERSION`, the component
-manifest, `library.properties`, `library.json`, both example manifests and
-the documentation install lines, bumps the edited file headers, regenerates
-`src/` and verifies that every field agrees. It publishes nothing; commit
-the result, then tag and publish as separate, explicitly approved steps.
+It validates the version, refuses a version that is not greater than the
+current one, synchronises `PROG_VERSION`, the component manifest,
+`library.properties`, `library.json`, both example manifests and the
+documentation install lines, bumps the edited file headers and regenerates
+`src/`. Without `--publish` it changes the version files and `testResults.md`
+only; `--publish` additionally uploads to the ESP Component Registry and the
+PlatformIO Registry, creates and pushes the `v1.1.0` tag (which the Arduino
+Library Manager indexes automatically) and creates the GitHub Release.
 
 ## PlatformIO package
 
@@ -134,8 +143,8 @@ Stage and pack the PlatformIO library from the repository root:
 ```
 
 The script regenerates `src/`, assembles a clean, self-contained package
-directory under `dist/platformio/parserDSMR/` (library manifest, sources,
-examples, README, license) and packs it with `pio pkg pack` into
+directory outside the repository tree (so `arduino-lint` never sees its
+`.ino` examples) and packs it with `pio pkg pack` into
 `dist/platformio/parserDSMR-<version>.tar.gz`. The ESP-IDF UART adapter
 ships as a guarded copy under `src/espidf/` so the PlatformIO ESP-IDF
 framework build includes it while Arduino builds skip it; the Arduino
@@ -164,7 +173,7 @@ pass `arduino-lint --library-manager submit --compliance strict`.
 
 After registration no further registration is needed: the indexer scans
 tags hourly and picks up new compliant releases automatically. Bump the
-`version` in `library.properties` (via `prepare-release.sh`), tag and push;
+`version` in `library.properties` (via `scripts/release.py`), tag and push;
 the new version appears in the Library Manager within about an hour.
 Verify it with `arduino-cli lib search parserDSMR` or on the library's page
 in the Arduino library reference.

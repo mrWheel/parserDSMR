@@ -1210,7 +1210,7 @@ parserDSMR/
 ├── README.md                 this document
 ├── projectPrompt.md          product specification (authoritative)
 ├── examples/                 development wrappers + Arduino examples
-├── scripts/                  generate-src, package-platformio, prepare-release, run-pio-tests
+├── scripts/                  release.py + generate-src, package-platformio, run-pio-tests
 ├── test/
 │   ├── fixtures/             shared telegram set + CRC generator tool
 │   ├── host/                 host tests, compiled as C11 without ESP-IDF

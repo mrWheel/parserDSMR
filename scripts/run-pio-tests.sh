@@ -16,7 +16,7 @@ pio=${PIO:-pio}
 
 # Stage and pack the package so the tests always run against current sources.
 "$root/scripts/package-platformio.sh" >/dev/null
-package="$root/dist/platformio/parserDSMR"
+package="${TMPDIR:-/tmp}/parserdsr-pio/parserDSMR"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

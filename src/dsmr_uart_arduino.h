@@ -40,6 +40,10 @@
 #ifndef DSMR_UART_ARDUINO_H
 #define DSMR_UART_ARDUINO_H
 
+#ifndef ARDUINO
+#error "dsmr_uart_arduino.h is the Arduino UART adapter and requires the Arduino framework. ESP-IDF applications use dsmr_uart_esp32.h instead."
+#endif
+
 #include <Arduino.h>
 #include <Stream.h>
 

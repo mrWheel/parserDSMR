@@ -23,6 +23,8 @@
 //-- ESP32 / ESP8266 conditionals. The polling path is platform-independent.
 //-- ==========================================================================
 
+#ifdef ARDUINO
+
 #include "dsmr_uart_arduino.h"
 
 //-- Set when the running ESP32 core exposes setRxInvert()/setTxInvert().
@@ -253,3 +255,5 @@ dsmrUartArduinoOptionState dsmrUartArduino::optionState(dsmrUartArduinoField fie
 
   return fieldStates_[field];
 }
+
+#endif //-- ARDUINO

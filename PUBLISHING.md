@@ -1,5 +1,5 @@
 <!--
- fileVersion: [6] 20-12-2026 - 10:00
+ fileVersion: [7] 20-12-2026 - 10:05
 
  PUBLISHING.md - how to publish a component to the ESP Component Registry.
  Copyright (C) 2026 Willem Aandewiel (mrWheel)
@@ -39,6 +39,39 @@ registration, public headers, C sources, registry README, LICENSE
   version consistency, ESP-IDF builds, the Arduino example matrix plus
   Library Manager lint, and the PlatformIO build matrix.
 - The namespace `mrwheel` belongs to your publishing account.
+
+## Local verification before a release
+
+The exact commands the CI workflow runs, for reproducing the complete
+validation locally:
+
+```sh
+# Host tests
+cd test/host && make run && cd ../..
+
+# ESP-IDF builds: root project + both example wrappers
+idf.py set-target esp32s3 && idf.py build
+cd examples/live_uart && idf.py set-target esp32s3 && idf.py build && cd ../..
+cd examples/stored_telegram && idf.py set-target esp32s3 && idf.py build && cd ../..
+cd ../..
+
+# Arduino examples. The ESP8266 core is not in the default Arduino index;
+# add its community index URL once per machine.
+arduino-cli config add board_manager.additional_urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
+arduino-cli core update-index
+arduino-cli core install esp32:esp32 esp8266:esp8266
+for board in esp32:esp32:esp32 esp32:esp32:esp32s3 esp8266:esp8266:nodemcuv2; do
+  for example in BasicParser P1Reader AdvancedParser; do
+    arduino-cli compile --fqbn "$board" --library . "examples/$example/$example.ino"
+  done
+done
+
+# Arduino Library Manager lint
+arduino-lint --library-manager submit --compliance strict
+
+# PlatformIO build matrix, adapter test and staged example
+./scripts/run-pio-tests.sh
+```
 
 ## Package locally
 

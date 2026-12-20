@@ -38,6 +38,13 @@ jobs:
             echo "::error::Version fields disagree"
             exit 1
           fi
+      - name: Regenerated src/ matches the committed copy
+        run: |
+          ./scripts/generate-src.sh >/dev/null
+          if ! git diff --exit-code -- src/; then
+            echo "::error::src/ is out of date; run scripts/generate-src.sh and commit the result"
+            exit 1
+          fi
 
   esp-idf:
     name: ESP-IDF builds (ESP32-S3)

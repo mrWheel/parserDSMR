@@ -1,0 +1,90 @@
+# parserDSMR - release pipeline
+# Runs on a pushed v* tag. Validates first, then publishes to the ESP
+# Component Registry and the PlatformIO Registry and creates the GitHub
+# Release. The two publish jobs sit behind the protected "production"
+# environment: configure required reviewers for that environment in the
+# repository settings so a human approves every publication. Arduino
+# Library Manager indexes the tag automatically within about an hour;
+# verify that index entry manually after the run. Publication to the
+# three channels is not atomic; each job reports its own status.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  validate:
+    name: Pre-release validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches all version fields
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          prog=$(grep -Eo 'PROG_VERSION = "v[0-9.]+"' components/parserDSMR/src/dsmr_parser.c | grep -Eo '[0-9][0-9.]*')
+          manifest=$(grep -Eo 'version: "[0-9.]+"' components/parserDSMR/idf_component.yml | grep -Eo '[0-9][0-9.]*')
+          props=$(grep -Eo 'version=[0-9.]+' library.properties | grep -Eo '[0-9][0-9.]*')
+          json=$(grep -Eo '"version": "[0-9.]+"' library.json | grep -Eo '[0-9][0-9.]*')
+          echo "tag=$tag prog=$prog manifest=$manifest props=$props json=$json"
+          if [ "$tag" != "$prog" ] || [ "$tag" != "$manifest" ] || [ "$tag" != "$props" ] || [ "$tag" != "$json" ]; then
+            echo "::error::Tag and version fields disagree"
+            exit 1
+          fi
+      - name: Run host tests
+        working-directory: test/host
+        run: make run
+
+  publish-espidf:
+    name: Publish ESP-IDF component
+    needs: validate
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.2
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack and upload the component
+        env:
+          ESP_REGISTRY_TOKEN: ${{ secrets.ESPIDF_COMPONENT_REGISTRY_TOKEN }}
+        working-directory: components/parserDSMR
+        run: |
+          compote config set --api-token "$ESP_REGISTRY_TOKEN" --default-namespace mrwheel
+          compote component pack --name parserDSMR
+          compote component upload --name parserDSMR --namespace mrwheel
+
+  publish-platformio:
+    name: Publish PlatformIO package
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Pack the library
+        env:
+          PIO: pio
+        run: ./scripts/package-platformio.sh
+      - name: Publish the package
+        env:
+          PLATFORMIO_AUTH_TOKEN: ${{ secrets.PLATFORMIO_AUTH_TOKEN }}
+        run: pio pkg publish dist/platformio/parserDSMR-*.tar.gz --no-interactive
+
+  github-release:
+    name: GitHub Release
+    needs: [publish-espidf, publish-platformio]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          gh release create "$tag" --title "parserDSMR ${tag#v}" --generate-notes

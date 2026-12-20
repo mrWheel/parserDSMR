@@ -17,7 +17,7 @@
 -->
 
 <!--
- fileVersion: [4] 20-12-2026 - 12:17
+ fileVersion: [5] 20-12-2026 - 16:32
 -->
 
 # parserDSMR — DSMR/P1 smart-meter telegram parser
@@ -34,12 +34,31 @@ task and feeds it. Built and tested for the ESP32-S3.
 
 ## Installing the component
 
+**ESP-IDF** — add the component to your ESP-IDF project:
+
 ```sh
 idf.py add-dependency "mrwheel/parserDSMR^1.0.1"
 ```
 
-Include `dsmr_parser.h` for the portable core and `dsmr_uart_esp32.h` for
-the ESP-IDF UART adapter.
+**PlatformIO** — add the library to your `platformio.ini`:
+
+```ini
+[env:esp32dev]
+platform = espressif32
+board = esp32dev
+framework = arduino
+lib_deps = mrwheel/parserDSMR@^1.0.1
+```
+
+or install it from the command line:
+
+```sh
+pio pkg install -l "mrwheel/parserDSMR@^1.0.1"
+```
+
+Include `dsmr_parser.h` for the portable core. Use `dsmr_uart_esp32.h` for
+the ESP-IDF UART adapter, or `dsmr_uart_arduino.h` for the Arduino framework
+(PlatformIO and Arduino IDE).
 
 ## Quick start
 

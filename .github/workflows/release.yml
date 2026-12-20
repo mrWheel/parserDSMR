@@ -1,12 +1,29 @@
 # parserDSMR - release pipeline
-# Runs on a pushed v* tag. Validates first, then publishes to the ESP
-# Component Registry and the PlatformIO Registry and creates the GitHub
-# Release. The two publish jobs sit behind the protected "production"
-# environment: configure required reviewers for that environment in the
-# repository settings so a human approves every publication. Arduino
-# Library Manager indexes the tag automatically within about an hour;
-# verify that index entry manually after the run. Publication to the
-# three channels is not atomic; each job reports its own status.
+#
+# Runs ONLY on a pushed release tag of the strict form vX.Y.Z. This is the sole
+# mechanism that publishes to the ESP Component Registry and the PlatformIO
+# Registry and that creates the GitHub Release. The Arduino Library Manager is
+# not a publish step: it indexes the pushed tag automatically (about an hour).
+#
+# Safety properties:
+#   - The tag is validated strictly (vX.Y.Z only; development/malformed tags are
+#     rejected) and must match every version field in the repository.
+#   - The exact tagged commit is checked out (github.sha); an unrelated or newer
+#     revision of main is never published.
+#   - Before publishing, the workflow verifies version consistency, generated
+#     source consistency, and that all required CI checks passed for that exact
+#     commit. Host tests are re-run as an independent check.
+#   - Concurrency is serialised per tag, and each publish job first determines
+#     whether its version is already published. An already published and verified
+#     version is reported and skipped, never overwritten. A conflicting or
+#     unverifiable state aborts for manual investigation.
+#   - The GitHub Release is created only after both registry publishes succeed.
+#   - Credentials come from GitHub Secrets behind the protected "production"
+#     environment and are never printed. NOTE: declaring `environment: production`
+#     does NOT by itself require approval; configure required reviewers for that
+#     environment in the repository settings (see publish.md). Environment
+#     approval is not the only gate, because Arduino may index the tag before the
+#     publish jobs finish.
 name: Release
 
 on:
@@ -14,25 +31,87 @@ on:
     tags:
       - 'v*'
 
+# Prevent concurrent publication attempts for the same release tag.
+concurrency:
+  group: parserdsr-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
+
 jobs:
   validate:
     name: Pre-release validation
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Strict release tag validation
+        run: |
+          tag="$RELEASE_TAG"
+          if ! printf '%s' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "::error::Tag '$tag' is not a valid release tag. Expected vX.Y.Z (for example v1.0.2). Development or malformed tags are not accepted."
+            exit 1
+          fi
+          echo "Release tag '$tag' (version ${tag#v}) is valid."
       - name: Tag matches all version fields
         run: |
-          tag="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_TAG#v}"
           prog=$(grep -Eo 'PROG_VERSION = "v[0-9.]+"' components/parserDSMR/src/dsmr_parser.c | grep -Eo '[0-9][0-9.]*')
           manifest=$(grep -Eo 'version: "[0-9.]+"' components/parserDSMR/idf_component.yml | grep -Eo '[0-9][0-9.]*')
           props=$(grep -Eo 'version=[0-9.]+' library.properties | grep -Eo '[0-9][0-9.]*')
           json=$(grep -Eo '"version": "[0-9.]+"' library.json | grep -Eo '[0-9][0-9.]*')
-          echo "tag=$tag prog=$prog manifest=$manifest props=$props json=$json"
-          if [ "$tag" != "$prog" ] || [ "$tag" != "$manifest" ] || [ "$tag" != "$props" ] || [ "$tag" != "$json" ]; then
-            echo "::error::Tag and version fields disagree"
+          echo "tag=$version prog=$prog manifest=$manifest props=$props json=$json"
+          if [ "$version" != "$prog" ] || [ "$version" != "$manifest" ] || [ "$version" != "$props" ] || [ "$version" != "$json" ]; then
+            echo "::error::Release tag $version does not match the version fields in the repository."
             exit 1
           fi
-      - name: Run host tests
+      - name: Generated sources are consistent
+        run: |
+          ./scripts/generate-src.sh >/dev/null
+          if ! git diff --exit-code -- src/; then
+            echo "::error::src/ does not match the component sources at the tagged commit."
+            exit 1
+          fi
+      - name: Required CI checks passed for the exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="${{ github.sha }}"
+          runs=$(gh api "repos/mrWheel/parserDSMR/commits/$sha/check-runs" --jq '.check_runs[] | "\(.name)|\(.status)|\(.conclusion)"' 2>/dev/null || true)
+          if [ -z "$runs" ]; then
+            echo "::error::No CI check runs found for commit $sha. Merge to main and let CI pass before tagging. See publish.md."
+            exit 1
+          fi
+          missing=0
+          for check in "Host tests" "Version consistency" "ESP-IDF builds (ESP32-S3)" "Arduino builds and lint" "PlatformIO matrix"; do
+            entry=$(printf '%s\n' "$runs" | grep -F "$check|" | head -1 || true)
+            if [ -z "$entry" ]; then
+              echo "::error::Required CI check missing for commit $sha: $check"
+              missing=1
+            else
+              check_status=$(printf '%s' "$entry" | cut -d'|' -f2)
+              check_conclusion=$(printf '%s' "$entry" | cut -d'|' -f3)
+              if [ "$check_status" != "completed" ] || [ "$check_conclusion" != "success" ]; then
+                echo "::error::Required CI check not successful for commit $sha: $check (status=$check_status, conclusion=$check_conclusion)"
+                missing=1
+              fi
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::The tagged commit has not passed all required CI checks. Publication aborted."
+            exit 1
+          fi
+          echo "All required CI checks passed for commit $sha."
+      - name: Re-run host tests
         working-directory: test/host
         run: make run
 
@@ -42,49 +121,181 @@ jobs:
     runs-on: ubuntu-latest
     container: espressif/idf:v6.0.2
     environment: production
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Pack and upload the component
+        with:
+          ref: ${{ github.sha }}
+      - name: Determine publication state
+        id: state
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          tag = os.environ.get("RELEASE_TAG", "")
+          version = tag[1:] if tag.startswith("v") else tag
+          expected_repo = "https://github.com/mrWheel/parserDSMR"
+          url = "https://components.espressif.com/api/components/mrwheel/parserdsmr"
+          state, reason = "UNKNOWN", "ESP registry was not queried"
+          try:
+              req = urllib.request.Request(url, headers={"User-Agent": "parserDSMR-release"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  data = json.loads(r.read().decode())
+              for v in data.get("versions", []):
+                  if v.get("version") == version:
+                      if v.get("yanked_at"):
+                          state, reason = "CONFLICT", "version %s is yanked on the registry" % version
+                      elif v.get("repository") and v.get("repository") != expected_repo:
+                          state, reason = "CONFLICT", "version %s has a different repository (%s)" % (version, v.get("repository"))
+                      else:
+                          state, reason = "ALREADY_PUBLISHED_AND_VERIFIED", "version %s is already published and verified" % version
+                      break
+              else:
+                  state, reason = "NOT_PUBLISHED", "version %s is not on the ESP Component Registry yet" % version
+          except Exception as exc:
+              state, reason = "UNKNOWN", "ESP registry unreachable: %s" % exc
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("state=%s\nreason=%s\n" % (state, reason))
+          print("ESP Component Registry: %s (%s)" % (state, reason))
+          PY
+      - name: Publish the component
+        if: steps.state.outputs.state == 'NOT_PUBLISHED'
         env:
           ESP_REGISTRY_TOKEN: ${{ secrets.ESPIDF_COMPONENT_REGISTRY_TOKEN }}
         working-directory: components/parserDSMR
         run: |
+          if [ -z "$ESP_REGISTRY_TOKEN" ]; then
+            echo "::error::The ESPIDF_COMPONENT_REGISTRY_TOKEN secret is not set. Configure it in the repository settings before publishing. See publish.md."
+            exit 1
+          fi
+          . ${IDF_PATH:-/opt/esp/idf}/export.sh
           compote config set --api-token "$ESP_REGISTRY_TOKEN" --default-namespace mrwheel
           compote component pack --name parserDSMR
           compote component upload --name parserDSMR --namespace mrwheel
+          echo "ESP Component Registry: mrwheel/parserdsmr ${RELEASE_TAG#v} upload accepted."
+      - name: Skip - already published and verified
+        if: steps.state.outputs.state == 'ALREADY_PUBLISHED_AND_VERIFIED'
+        run: |
+          echo "ESP Component Registry: ${{ steps.state.outputs.reason }} - not republishing."
+      - name: Abort - conflict or unknown state
+        if: steps.state.outputs.state == 'CONFLICT' || steps.state.outputs.state == 'UNKNOWN'
+        run: |
+          echo "::error::ESP Component Registry publication state is ${{ steps.state.outputs.state }}: ${{ steps.state.outputs.reason }}"
+          echo "Manual investigation required. Do NOT re-tag or force-publish. See publish.md (Recovery)."
+          exit 1
 
   publish-platformio:
     name: Publish PlatformIO package
     needs: validate
     runs-on: ubuntu-latest
     environment: production
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Install PlatformIO
         run: pip install platformio
-      - name: Pack the library
-        env:
-          PIO: pio
-        run: ./scripts/package-platformio.sh
-      - name: Publish the package
+      - name: Determine publication state
+        id: state
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+          tag = os.environ.get("RELEASE_TAG", "")
+          version = tag[1:] if tag.startswith("v") else tag
+          def key(v):
+              return tuple(int(x) for x in v.split("."))
+          state, reason = "UNKNOWN", "PlatformIO Registry was not queried"
+          try:
+              proc = subprocess.run(["pio", "pkg", "search", "parserDSMR"],
+                                    capture_output=True, text=True, timeout=90)
+              out = (proc.stdout or "") + (proc.stderr or "")
+              m = re.search(r"Library\s*•\s*([0-9]+\.[0-9]+\.[0-9]+)", out)
+              if m:
+                  latest = m.group(1)
+                  if key(version) == key(latest):
+                      state, reason = "ALREADY_PUBLISHED_AND_VERIFIED", "version %s is the current PlatformIO release" % version
+                  elif key(version) > key(latest):
+                      state, reason = "NOT_PUBLISHED", "latest published is %s; %s is not published yet" % (latest, version)
+                  else:
+                      state, reason = "NOT_PUBLISHED", "version %s is older than latest %s; the publish attempt will confirm" % (version, latest)
+              elif proc.returncode == 0 and ("Found 0 packages" in out or "No libraries" in out):
+                  state, reason = "NOT_PUBLISHED", "parserDSMR is not on the PlatformIO Registry yet"
+              else:
+                  state, reason = "UNKNOWN", "could not determine the PlatformIO state (pio rc=%s)" % proc.returncode
+          except Exception as exc:
+              state, reason = "UNKNOWN", "PlatformIO Registry query failed: %s" % exc
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("state=%s\nreason=%s\n" % (state, reason))
+          print("PlatformIO Registry: %s (%s)" % (state, reason))
+          PY
+      - name: Pack and publish the library
+        if: steps.state.outputs.state == 'NOT_PUBLISHED'
         env:
           PLATFORMIO_AUTH_TOKEN: ${{ secrets.PLATFORMIO_AUTH_TOKEN }}
-        run: pio pkg publish dist/platformio/parserDSMR-*.tar.gz --no-interactive
+        run: |
+          if [ -z "$PLATFORMIO_AUTH_TOKEN" ]; then
+            echo "::error::The PLATFORMIO_AUTH_TOKEN secret is not set. Configure it in the repository settings before publishing. See publish.md."
+            exit 1
+          fi
+          ./scripts/package-platformio.sh
+          tarball="dist/platformio/parserDSMR-${RELEASE_TAG#v}.tar.gz"
+          if [ ! -f "$tarball" ]; then
+            echo "::error::Expected package $tarball was not generated."
+            exit 1
+          fi
+          pio pkg publish "$tarball" --no-interactive
+          echo "PlatformIO Registry: parserDSMR ${RELEASE_TAG#v} upload accepted."
+      - name: Skip - already published and verified
+        if: steps.state.outputs.state == 'ALREADY_PUBLISHED_AND_VERIFIED'
+        run: |
+          echo "PlatformIO Registry: ${{ steps.state.outputs.reason }} - not republishing."
+      - name: Abort - conflict or unknown state
+        if: steps.state.outputs.state == 'CONFLICT' || steps.state.outputs.state == 'UNKNOWN'
+        run: |
+          echo "::error::PlatformIO Registry publication state is ${{ steps.state.outputs.state }}: ${{ steps.state.outputs.reason }}"
+          echo "Manual investigation required. Do NOT re-tag or force-publish. See publish.md (Recovery)."
+          exit 1
 
   github-release:
     name: GitHub Release
     needs: [publish-espidf, publish-platformio]
+    if: success()
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$GITHUB_REF_NAME"
-          gh release create "$tag" --title "parserDSMR ${tag#v}" --generate-notes
+          gh release create "$RELEASE_TAG" --title "parserDSMR ${RELEASE_TAG#v}" --generate-notes
+          echo "GitHub Release $RELEASE_TAG created."
+
+  report:
+    name: Publication report
+    needs: [validate, publish-espidf, publish-platformio, github-release]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summarise per-channel status
+        run: |
+          {
+            echo "## parserDSMR $RELEASE_TAG publication report"
+            echo ""
+            echo "| Distribution channel | Workflow result |"
+            echo "|---|---|"
+            echo "| ESP Component Registry | ${{ needs.publish-espidf.result }} |"
+            echo "| PlatformIO Registry | ${{ needs.publish-platformio.result }} |"
+            echo "| GitHub Release | ${{ needs.github-release.result }} |"
+            echo "| Arduino Library Manager | indexed externally from the tag (about 1 hour) |"
+            echo ""
+            echo "A workflow result of \`success\` means the upload was **accepted**; the package may still take a moment to become publicly available. Verify each channel separately (see publish.md). Arduino indexing is controlled by an external service and is reported separately."
+          } >> "$GITHUB_STEP_SUMMARY"

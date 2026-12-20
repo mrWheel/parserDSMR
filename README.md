@@ -114,9 +114,9 @@ component directory. The component registers itself with
 `esp_driver_gpio` and `esp_timer`.
 
 The component is published to the ESP Component Registry (see
-[PUBLISHING.md](PUBLISHING.md)). Install it into your own ESP-IDF project
-with `idf.py add-dependency "mrwheel/parserDSMR^1.0.1"`. To build against
-the checkout instead, there are two ways.
+[publish.md](publish.md) for the complete publishing guide). Install it into
+your own ESP-IDF project with `idf.py add-dependency "mrwheel/parserDSMR^1.0.1"`.
+To build against the checkout instead, there are two ways.
 
 **Option A — reference the checkout with EXTRA_COMPONENT_DIRS.** Add the
 repository's `components/` directory to the search path in your project's
@@ -1209,8 +1209,9 @@ parserDSMR/
 ├── LICENSE                   GPL-3.0-or-later
 ├── README.md                 this document
 ├── projectPrompt.md          product specification (authoritative)
+├── publish.md                publishing guide (authoritative)
 ├── examples/                 development wrappers + Arduino examples
-├── scripts/                  release.py + generate-src, package-platformio, run-pio-tests
+├── scripts/                  publish.py + generate-src, package-platformio, run-pio-tests
 ├── test/
 │   ├── fixtures/             shared telegram set + CRC generator tool
 │   ├── host/                 host tests, compiled as C11 without ESP-IDF

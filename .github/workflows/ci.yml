@@ -1,7 +1,13 @@
 # parserDSMR - continuous integration
 # Validates every distribution target on push and pull request: host
 # tests, version consistency, the ESP-IDF builds, the Arduino example
-# matrix plus Library Manager lint, and the PlatformIO build matrix.
+# matrix plus Library Manager lint, the PlatformIO build matrix, and
+# distribution package contents.
+#
+# This workflow NEVER publishes: it creates no tag, no GitHub Release,
+# modifies no version numbers and uploads nothing to any registry. It
+# also never sees publication credentials. Publication happens only in
+# release.yml, triggered by an explicitly authorized release tag.
 name: CI
 
 on:
@@ -35,14 +41,15 @@ jobs:
           echo "library.properties=$props"
           echo "library.json=$json"
           if [ "$prog" != "$manifest" ] || [ "$prog" != "$props" ] || [ "$prog" != "$json" ]; then
-            echo "::error::Version fields disagree"
+            echo "::error::Version fields disagree (PROG_VERSION=$prog, idf_component.yml=$manifest, library.properties=$props, library.json=$json)."
+            echo "::error::Resolve with: python3 scripts/publish.py --sync  (or --version X.Y.Z), then commit the result. See publish.md."
             exit 1
           fi
       - name: Regenerated src/ matches the committed copy
         run: |
           ./scripts/generate-src.sh >/dev/null
           if ! git diff --exit-code -- src/; then
-            echo "::error::src/ is out of date; run scripts/generate-src.sh and commit the result"
+            echo "::error::src/ is out of date; run python3 scripts/publish.py --sync (or scripts/generate-src.sh) and commit the result. See publish.md."
             exit 1
           fi
 
@@ -69,6 +76,12 @@ jobs:
           . ${IDF_PATH:-/opt/esp/idf}/export.sh
           idf.py set-target esp32s3
           idf.py build
+      - name: Pack the component (validation only, no upload)
+        working-directory: components/parserDSMR
+        run: |
+          . ${IDF_PATH:-/opt/esp/idf}/export.sh
+          compote component pack --name parserDSMR
+          echo "ESP-IDF component packed successfully (pack-only; the upload happens in release.yml)"
 
   arduino:
     name: Arduino builds and lint
@@ -88,10 +101,10 @@ jobs:
               arduino-cli compile --fqbn "$board" --library "$GITHUB_WORKSPACE" "examples/$example/$example.ino"
             done
           done
-      - name: Arduino lint (Library Manager submit)
+      - name: Arduino lint (Library Manager update)
         uses: arduino/arduino-lint-action@v1
         with:
-          library-manager: submit
+          library-manager: update
           compliance: strict
 
   platformio:
@@ -108,3 +121,22 @@ jobs:
         env:
           PIO: pio
         run: ./scripts/run-pio-tests.sh
+      - name: Validate distribution package contents
+        run: |
+          set -eu
+          tarball=$(ls dist/platformio/parserDSMR-*.tar.gz | head -1)
+          echo "Validating $tarball"
+          members=$(tar -tzf "$tarball")
+          for required in library.json LICENSE README.md src/dsmr_parser.c src/dsmr_parser.h src/parserDSMR.h src/dsmr_uart_arduino.cpp src/dsmr_uart_arduino.h src/espidf/dsmr_uart_esp32.c examples/BasicParser/src/BasicParser.ino; do
+            if ! printf '%s\n' "$members" | grep -Fxq "$required"; then
+              echo "::error::PlatformIO package is missing a required file: $required"
+              exit 1
+            fi
+          done
+          for forbidden in ".github/" ".git/" ".DS_Store" "PUBLISHING.md" "publish.md" "testResults.md" "projectPrompt.md" "codeReview.md" "sdkconfig" "build/" ".tar.gz" ".zip" ".env" "secrets" "credentials" ".pem" ".key" ".vscode/" ".pio/"; do
+            if printf '%s\n' "$members" | grep -Fq "$forbidden"; then
+              echo "::error::PlatformIO package contains forbidden content: $forbidden"
+              exit 1
+            fi
+          done
+          echo "PlatformIO package contents are valid ($(printf '%s\n' "$members" | wc -l | tr -d ' ') files)"

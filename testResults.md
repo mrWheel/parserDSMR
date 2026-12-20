@@ -1458,19 +1458,3 @@ boot noise !!??\r\n
   policy (both are in annexes outside `assets/`), so Austria has no
   profile and no fixtures yet.
 
-## 6. Not covered by the automated run
-
-- **On-target builds and runs.** The two ESP-IDF example programs build
-  for the ESP32-S3 with the VS Code ESP-IDF extension; the operator
-  performs flashing and the live UART replay (firmware is never
-  uploaded from this workstation).
-- **Real telegrams.** All fixtures are synthetic and derived from the
-  documents; field-presence deviations of specific meter models are
-  still to be reported by users (see Status in README.md). The
-  Hungarian framing/CRC policy and reported version, the SE/FI/LT/IE
-  physical layer, and the record layout of the Hungarian `0-0:98.1.0`
-  register are not documented in the available sources.
-- **Encrypted transports.** Luxembourg and Swiss meters with the
-  AES-128-GCM envelope enabled, and Norwegian wired M-Bus HAN meters,
-  are out of scope: they need a separate transport decoder that hands
-  the plain-text telegram to this parser.

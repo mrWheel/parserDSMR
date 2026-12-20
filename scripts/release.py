@@ -367,6 +367,14 @@ def write_test_results(version, esp_idf, arduino, platformio):
         lambda m: f"**Date:** {iso_date} · **Build:** {int(m.group(1)) + 1}",
         text, count=1,
     )
+    # Bump the fileVersion comment header as well: every change to this
+    # document increments it (project convention).
+    _, stamp = now()
+    text, count = re.subn(
+        r"fileVersion: \[(\d+)\] \d{2}-\d{2}-\d{4} - \d{2}:\d{2}",
+        lambda m: f"fileVersion: [{int(m.group(1)) + 1}] {stamp}",
+        text, count=1,
+    )
     TEST_RESULTS.write_text(text, encoding="utf-8")
 
 

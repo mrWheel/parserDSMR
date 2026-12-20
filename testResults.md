@@ -1,6 +1,6 @@
 <!--
- fileVersion: [2] 19-12-2026 - 15:18
-    parserDSMR - test approach, fixture material and the latest host-test run
+ fileVersion: [3] 20-12-2026 - 11:02
+    parserDSMR - test approach, fixture material and the latest release test results
     Copyright (C) 2026  Willem Aandewiel (mrWheel)
 
     This program is free software: you can redistribute it and/or modify

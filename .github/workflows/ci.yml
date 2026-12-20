@@ -1,0 +1,110 @@
+# parserDSMR - continuous integration
+# Validates every distribution target on push and pull request: host
+# tests, version consistency, the ESP-IDF builds, the Arduino example
+# matrix plus Library Manager lint, and the PlatformIO build matrix.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  host-tests:
+    name: Host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run host tests
+        working-directory: test/host
+        run: make run
+
+  version-consistency:
+    name: Version consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare all version fields
+        run: |
+          prog=$(grep -Eo 'PROG_VERSION = "v[0-9.]+"' components/parserDSMR/src/dsmr_parser.c | grep -Eo '[0-9][0-9.]*')
+          manifest=$(grep -Eo 'version: "[0-9.]+"' components/parserDSMR/idf_component.yml | grep -Eo '[0-9][0-9.]*')
+          props=$(grep -Eo 'version=[0-9.]+' library.properties | grep -Eo '[0-9][0-9.]*')
+          json=$(grep -Eo '"version": "[0-9.]+"' library.json | grep -Eo '[0-9][0-9.]*')
+          echo "PROG_VERSION=$prog"
+          echo "idf_component.yml=$manifest"
+          echo "library.properties=$props"
+          echo "library.json=$json"
+          if [ "$prog" != "$manifest" ] || [ "$prog" != "$props" ] || [ "$prog" != "$json" ]; then
+            echo "::error::Version fields disagree"
+            exit 1
+          fi
+      - name: Regenerated src/ matches the committed copy
+        run: |
+          ./scripts/generate-src.sh >/dev/null
+          if ! git diff --exit-code -- src/; then
+            echo "::error::src/ is out of date; run scripts/generate-src.sh and commit the result"
+            exit 1
+          fi
+
+  esp-idf:
+    name: ESP-IDF builds (ESP32-S3)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build root project
+        run: |
+          . ${IDF_PATH:-/opt/esp/idf}/export.sh
+          idf.py set-target esp32s3
+          idf.py build
+      - name: Build live_uart wrapper
+        working-directory: examples/live_uart
+        run: |
+          . ${IDF_PATH:-/opt/esp/idf}/export.sh
+          idf.py set-target esp32s3
+          idf.py build
+      - name: Build stored_telegram wrapper
+        working-directory: examples/stored_telegram
+        run: |
+          . ${IDF_PATH:-/opt/esp/idf}/export.sh
+          idf.py set-target esp32s3
+          idf.py build
+
+  arduino:
+    name: Arduino builds and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install cores
+        run: |
+          arduino-cli config add board_manager.additional_urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32 esp8266:esp8266
+      - name: Compile examples
+        run: |
+          for board in esp32:esp32:esp32 esp32:esp32:esp32s3 esp8266:esp8266:nodemcuv2; do
+            for example in BasicParser P1Reader AdvancedParser; do
+              arduino-cli compile --fqbn "$board" --library "$GITHUB_WORKSPACE" "examples/$example/$example.ino"
+            done
+          done
+      - name: Arduino lint (Library Manager submit)
+        uses: arduino/arduino-lint-action@v1
+        with:
+          library-manager: submit
+          compliance: strict
+
+  platformio:
+    name: PlatformIO matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Run build matrix, adapter test and staged example
+        env:
+          PIO: pio
+        run: ./scripts/run-pio-tests.sh

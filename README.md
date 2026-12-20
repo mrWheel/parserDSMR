@@ -1,5 +1,5 @@
 <!--
- fileVersion: [2] 19-12-2026 - 15:18
+ fileVersion: [3] 20-12-2026 - 09:54
     parserDSMR - reusable C library that parses European DSMR/P1 smart-meter telegrams
     Copyright (C) 2026  Willem Aandewiel (mrWheel)
 
@@ -19,7 +19,7 @@
 
 # parserDSMR — DSMR/P1 smart-meter telegram parser
 
-**Date:** 2026-12-19 · **Build:** 13
+**Date:** 2026-12-20 · **Build:** 14
 
 parserDSMR is a reusable C library that reads and parses P1 telegrams from
 European (Dutch, Belgian, Hungarian, Swedish, Finnish, Lithuanian, Irish,
@@ -41,15 +41,19 @@ front of the parser that hands over the decrypted or decoded plain-text
 telegram.
 
 The portable core is plain ISO C11: no operating system, no dynamic
-allocation, no locale dependence. The first release ships as an ESP-IDF
-component built for the ESP32-S3 with ESP-IDF v6.0.2 (the component
-manifest requires ESP-IDF >= 5.3). A later Arduino library will compile the
-same `src/` sources and expose the same C API.
+allocation, no locale dependence. It ships as an ESP-IDF component built
+for the ESP32-S3 with ESP-IDF v6.0.2 (the component manifest requires
+ESP-IDF >= 5.3), and the same authoritative sources build as an Arduino
+library and a PlatformIO library — one parser implementation, with a
+platform-specific UART adapter per ecosystem.
 
 ## Contents
 
 - [Features](#features)
 - [Installing the component](#installing-the-component)
+- [Installing on Arduino](#installing-on-arduino)
+- [Installing with PlatformIO](#installing-with-platformio)
+- [Supported platforms](#supported-platforms)
 - [Quick start](#quick-start)
 - [What a P1 telegram looks like](#what-a-p1-telegram-looks-like)
 - [How the parser works](#how-the-parser-works)
@@ -142,6 +146,73 @@ idf_component_register(
 
 Include the public headers with `#include "dsmr_parser.h"` (portable core)
 and `#include "dsmr_uart_esp32.h"` (ESP-IDF UART adapter).
+
+## Installing on Arduino
+
+The repository root doubles as an Arduino library: the same portable core
+under `src/` (regenerated from the component sources by
+`scripts/generate-src.sh`), the Arduino UART adapter
+`src/dsmr_uart_arduino.h`, and three examples — `BasicParser` (stored
+telegram, no wiring), `P1Reader` (live P1 port) and `AdvancedParser`
+(labels, live reconfiguration, M-Bus mismatch diagnostics).
+
+Once the library is listed in the Arduino Library Manager, install it with:
+
+```sh
+arduino-cli lib install parserDSMR
+```
+
+Until the registration lands, install straight from the repository:
+
+```sh
+arduino-cli lib install https://github.com/mrWheel/parserDSMR.git
+```
+
+The library declares the `esp32` and `esp8266` architectures. The adapter
+polls from `loop()` without blocking, starts no task or thread of its own,
+and allocates nothing; time comes from `millis()`, which the adapter
+passes to the parser. On ESP8266 the RX pin is fixed and line inversion is
+not exposed through the adapter (documented in its header); P1 is received
+on UART0 there.
+
+## Installing with PlatformIO
+
+PlatformIO builds the same sources through the `parserDSMR` package.
+After the package is published to the PlatformIO Registry:
+
+```ini
+[env:esp32dev]
+platform = espressif32
+board = esp32dev
+framework = arduino
+lib_deps = parserDSMR
+```
+
+Before or after publication, straight from the repository:
+
+```ini
+lib_deps = https://github.com/mrWheel/parserDSMR.git
+```
+
+The `arduino` framework compiles the portable core plus the Arduino UART
+adapter; the `espidf` framework compiles the portable core plus the ESP-IDF
+UART adapter. Each framework compiles only its own adapter, automatically.
+The verified combinations are listed under [Supported
+platforms](#supported-platforms).
+
+## Supported platforms
+
+| Distribution | Targets | Framework | Verified with |
+|---|---|---|---|
+| ESP-IDF component (`components/parserDSMR/`) | ESP32-S3, ESP32, ESP32-C3 | ESP-IDF >= 6.0.2 | ESP-IDF v6.0.2 |
+| Arduino library (repository root) | ESP32, ESP32-S3, ESP8266 | Arduino | arduino-cli cores: esp32 3.3.12, esp8266 3.1.2 |
+| PlatformIO package | ESP32 + ESP32-S3 (arduino, espidf), ESP8266 (arduino) | Arduino / ESP-IDF | espressif32 6.13.0 (Arduino core 2.0.17, ESP-IDF 5.5 series); espressif8266 (Arduino core 3.1.2) |
+
+PlatformIO bundles its own Arduino core and ESP-IDF versions, which can
+differ from the standalone toolchains; the library is verified against
+both. The standalone ESP-IDF component keeps its own minimum (ESP-IDF
+>= 6.0.2) and is never downgraded for PlatformIO. Compilation results are
+not hardware results: real-meter validation is recorded separately.
 
 ## Quick start
 
@@ -1046,6 +1117,15 @@ waits for real telegrams on the configured UART and prints one line per
 OBIS field; switch meter and profile by editing the defines at the top of
 its `main/app_main.c`.
 
+### Arduino and PlatformIO examples
+
+The `examples/` folder also holds the Arduino examples `BasicParser`,
+`P1Reader` and `AdvancedParser` — standard `setup()`/`loop()` sketches that
+build with the Arduino IDE and `arduino-cli`, and with PlatformIO through
+the packaged example projects. See [Installing on
+Arduino](#installing-on-arduino) and [Installing with
+PlatformIO](#installing-with-platformio).
+
 ## Host tests
 
 ```
@@ -1105,7 +1185,7 @@ parserDSMR/
 │   ├── include/              public headers
 │   │   ├── dsmr_parser.h     public C API of the portable core
 │   │   └── dsmr_uart_esp32.h ESP-IDF UART adapter
-│   ├── src/                  portable core (the future Arduino src/)
+│   ├── src/                  portable core (authoritative sources)
 │   │   ├── dsmr_crc.c/.h     CRC-16/ARC over '/' through '!'
 │   │   ├── dsmr_framing.c/.h seek-header / body / trailer state machine
 │   │   ├── dsmr_value.c/.h   locale-free decimal, integer and timestamp conversion
@@ -1117,18 +1197,28 @@ parserDSMR/
 │   └── examples/
 │       ├── stored_telegram/  published example project (fixture replay, no wiring)
 │       └── live_uart/        published example project (UART, one line per OBIS)
+├── src/                      Arduino-facing sources (generated core + adapters)
+│   ├── parserDSMR.h          library master header
+│   ├── dsmr_uart_arduino.h/.cpp Arduino UART adapter (handwritten)
+│   └── ...                   regenerated portable core (generate-src.sh)
+├── library.json              PlatformIO library manifest
+├── library.properties        Arduino Library Manager manifest
+├── keywords.txt              Arduino IDE syntax highlighting
 ├── main/                     no-hardware sample replay application
 ├── idf_component.yml         project manifest of the root test application
 ├── LICENSE                   GPL-3.0-or-later
 ├── README.md                 this document
 ├── projectPrompt.md          product specification (authoritative)
-├── examples/                 local development wrappers for the component examples
+├── examples/                 development wrappers + Arduino examples
+├── scripts/                  release.py + generate-src, package-platformio, run-pio-tests
 ├── test/
 │   ├── fixtures/             shared telegram set + CRC generator tool
-│   └── host/                 host tests, compiled as C11 without ESP-IDF
+│   ├── host/                 host tests, compiled as C11 without ESP-IDF
+│   └── platformio/           PlatformIO build-matrix and adapter test sources
 ├── assets/                   DSMR standard and companion-standard PDFs
-└── docs/
-    └── walkthrough.md        one telegram through the modules
+├── docs/
+│   └── walkthrough.md        one telegram through the modules
+└── .github/workflows/        CI and release pipelines
 ```
 
 ## Status and pending work
@@ -1160,11 +1250,18 @@ parserDSMR/
   nor the encryption policy — those details are in annexes that are not
   part of `assets/`, so Austria has no built-in profile yet. Norway's
   wired M-Bus HAN over RJ45 needs a separate decoder as well.
-- The Arduino packaging (`library.properties`, examples) follows the
-  ESP-IDF release; `src/` is already the Arduino source directory and the
-  public header provides C linkage.
+- Arduino library support is implemented: the repository root is an
+  Arduino library (generated `src/`, `library.properties`, `keywords.txt`,
+  three examples, lint-clean); the one-time Arduino Library Manager
+  registration (pull request to arduino/library-registry) awaits owner
+  approval.
+- PlatformIO support is implemented (`library.json`, packaging script,
+  verified build matrix for ESP32/ESP32-S3/ESP8266 and both frameworks);
+  the one-time PlatformIO Registry publication awaits owner approval.
 - Publishing to the ESP Component Registry is done: the component is
   released as `mrwheel/parserdsmr` on the registry.
+- Physical-hardware validation (real P1 meters, extended runs) is done on
+  the bench and recorded separately from the compile matrix.
 
 ## License
 

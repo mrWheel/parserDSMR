@@ -1,0 +1,44 @@
+{
+  "name": "parserDSMR",
+  "version": "1.0.0",
+  "description": "Platform-independent DSMR and P1 smart meter telegram parser with OBIS decoding, CRC validation, country profiles and M-Bus support.",
+  "keywords": [
+    "DSMR",
+    "P1",
+    "OBIS",
+    "smartmeter",
+    "energy",
+    "M-Bus",
+    "telegram",
+    "parser"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mrWheel/parserDSMR.git"
+  },
+  "authors": [
+    {
+      "name": "Willem Aandewiel",
+      "maintainer": true
+    }
+  ],
+  "homepage": "https://github.com/mrWheel/parserDSMR",
+  "license": "GPL-3.0-or-later",
+  "frameworks": [
+    "arduino",
+    "espidf"
+  ],
+  "platforms": [
+    "espressif32",
+    "espressif8266"
+  ],
+  "headers": [
+    "parserDSMR.h",
+    "dsmr_parser.h",
+    "dsmr_uart_arduino.h"
+  ],
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src"
+  }
+}

@@ -338,16 +338,21 @@ def sync_version_fields(target, changed):
             bump_source_header(manifest_path)
             changed.append("%s: ^ -> %s" % (manifest_path.relative_to(REPO), target))
 
-    # Documentation install lines: parserDSMR^X.Y.Z.
+    # Documentation install/reference lines. Two formats occur: the ESP-IDF
+    # "parserDSMR^X.Y.Z" and the PlatformIO "parserDSMR@^X.Y.Z". The optional
+    # "@" before the caret is preserved so each line keeps its own syntax.
     for doc in DOC_FILES:
         if not doc.exists():
             continue
         text = doc.read_text(encoding="utf-8")
-        new_text, count = re.subn(r"parserDSMR\^[0-9.]+", "parserDSMR^%s" % target, text)
+        new_text, count = re.subn(
+            r"parserDSMR(@?\^)[0-9.]+",
+            lambda m: "parserDSMR%s%s" % (m.group(1), target),
+            text)
         if count:
             doc.write_text(new_text, encoding="utf-8")
             bump_doc_header(doc)
-            changed.append("%s: install line -> ^%s" % (doc.relative_to(REPO), target))
+            changed.append("%s: version reference -> %s" % (doc.relative_to(REPO), target))
 
     # Regenerate the Arduino-facing src/ from the authoritative component.
     code, output = regenerate_shared_sources()

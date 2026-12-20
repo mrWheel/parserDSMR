@@ -112,7 +112,8 @@ class PublishTestBase(unittest.TestCase):
             'install with `idf.py add-dependency "mrwheel/parserDSMR^1.0.1"`\n', encoding="utf-8")
         (fix / "components/parserDSMR/README.md").write_text(
             "fileVersion: [1] 20-12-2026 - 00:00\n"
-            'idf.py add-dependency "mrwheel/parserDSMR^1.0.1"\n', encoding="utf-8")
+            'idf.py add-dependency "mrwheel/parserDSMR^1.0.1"\n'
+            'lib_deps = mrwheel/parserDSMR@^1.0.1\n', encoding="utf-8")
         (fix / "publish.md").write_text("fileVersion: [1] 20-12-2026 - 00:00\n", encoding="utf-8")
         (fix / "testResults.md").write_text("# test results\n\n## 1. How testing works\n", encoding="utf-8")
         (fix / "LICENSE").write_text("GPL-3.0-or-later\n", encoding="utf-8")
@@ -349,6 +350,17 @@ class TestVersionSync(PublishTestBase):
         self.assertIn("parserDSMR^1.0.2", self._read(self.fix / "README.md"))
         self.assertEqual(self.publish.verify_version_sync("1.0.2"), [])
         self.assertTrue(changed)
+
+    def test_sync_updates_both_esp_idf_and_platformio_references(self):
+        # The component README carries both the ESP-IDF (^) and the
+        # PlatformIO (@^) reference formats; both must be synchronized and
+        # the "@" must be preserved.
+        self.publish.sync_version_fields("1.0.2", [])
+        component_readme = self._read(self.fix / "components/parserDSMR/README.md")
+        self.assertIn("parserDSMR^1.0.2", component_readme)
+        self.assertIn("parserDSMR@^1.0.2", component_readme)
+        self.assertNotIn("parserDSMR^1.0.1", component_readme)
+        self.assertNotIn("parserDSMR@^1.0.1", component_readme)
 
     def test_sync_repairs_when_prog_version_already_changed(self):
         # The repair case: PROG_VERSION was manually bumped to 1.0.2 but the

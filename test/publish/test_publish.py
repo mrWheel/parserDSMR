@@ -1386,6 +1386,17 @@ class TestWorkflowDefinitions(PublishTestBase):
         text = self._read("publish-pipeline.yml")
         self.assertGreaterEqual(text.count("environment: production"), 2)
 
+    def test_esp_component_archive_paths_are_normalized(self):
+        text = self._read("publish-pipeline.yml")
+        self.assertIn("sed 's#^\\./##'", text)
+        self.assertIn('normalized = $0', text)
+        self.assertIn('sub(/^\\.\\//, "", normalized)', text)
+        self.assertIn('tar -xzOf "$archive" "$manifest_member"', text)
+        self.assertNotIn('tar -xzOf "$archive" ./idf_component.yml', text)
+        self.assertIn(
+            "for required in idf_component.yml CMakeLists.txt README.md "
+            "src/dsmr_parser.c include/dsmr_parser.h; do", text)
+
     def test_pipeline_packages_the_requested_source_ref(self):
         text = self._read("publish-pipeline.yml")
         self.assertIn("ref: ${{ inputs.source_ref }}", text)

@@ -254,14 +254,32 @@ jobs:
             echo "::error::Expected component archive $archive was not generated."
             exit 1
           fi
-          members=$(tar -tzf "$archive")
-          for required in "./idf_component.yml" "./CMakeLists.txt" "./README.md" "./src/dsmr_parser.c" "./include/dsmr_parser.h"; do
+          members=$(tar -tzf "$archive" | sed 's#^\./##')
+          for required in idf_component.yml CMakeLists.txt README.md src/dsmr_parser.c include/dsmr_parser.h; do
             if ! printf '%s\n' "$members" | grep -Fxq "$required"; then
               echo "::error::Component archive is missing a required file: $required"
               exit 1
             fi
           done
-          packaged_version=$(tar -xzOf "$archive" ./idf_component.yml | grep -Eo '^version: "[0-9.]+"' | grep -Eo '[0-9][0-9.]*')
+          manifest_member=$(tar -tzf "$archive" | awk '
+            {
+              normalized = $0
+              sub(/^\.\//, "", normalized)
+              if (normalized == "idf_component.yml") {
+                print $0
+                exit
+              }
+            }
+          ')
+          if [ -z "$manifest_member" ]; then
+            echo "::error::Component archive does not contain idf_component.yml."
+            exit 1
+          fi
+          packaged_version=$(tar -xzOf "$archive" "$manifest_member" | grep -Eo '^version: "[0-9.]+"' | grep -Eo '[0-9][0-9.]*')
+          if [ -z "$packaged_version" ]; then
+            echo "::error::Component archive idf_component.yml does not contain a valid version."
+            exit 1
+          fi
           if [ "$packaged_version" != "$version" ]; then
             echo "::error::Component archive says version $packaged_version but the release tag says $version."
             exit 1

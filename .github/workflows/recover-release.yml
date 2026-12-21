@@ -1,0 +1,119 @@
+# parserDSMR - release recovery pipeline
+#
+# Recovers a partially published official release. It uses the CURRENT,
+# corrected publication logic (.github/workflows/publish-pipeline.yml, which
+# this workflow resolves from the branch it runs on) while validating and
+# packaging the EXACT source code referenced by the original release tag.
+#
+# Rerunning the original failed workflow run is NOT sufficient: a rerun
+# re-executes the historical workflow definition from the tagged commit, which
+# may predate the current publication safeguards (for example the ESP-IDF
+# environment initialization and the duplicate-publication detection). The
+# recovery workflow keeps the current workflow tooling separate from the
+# historical release source files.
+#
+# This workflow is NEVER triggered automatically. It runs only on an explicit
+# workflow_dispatch carrying an official release version (X.Y.Z), and is
+# normally dispatched by the repository owner through:
+#
+#     python3 scripts/publish.py --resume X.Y.Z
+#
+# which shows the recovery plan, requires the exact RESUME X.Y.Z confirmation
+# and then dispatches this workflow. The workflow validates its inputs
+# independently of publish.py: a direct dispatch bypasses no safety check and
+# no production approval requirement.
+#
+# Safety properties:
+#   - The input must be a strict X.Y.Z official release version. Development
+#     build versions (X.Y.Z-build-N), malformed versions and everything else
+#     are rejected here, independently of publish.py.
+#   - The tag v<X.Y.Z> must exist on the remote repository and resolve to a
+#     commit (annotated and lightweight tags are both handled). The recovery
+#     never creates, moves, deletes or force-pushes the tag.
+#   - The pipeline checks out the exact tagged commit; the current main HEAD
+#     is never packaged and published under an older official version.
+#   - Already published package versions are skipped, never overwritten; only
+#     confirmed-missing versions are published. An existing GitHub Release is
+#     preserved.
+#   - Every registry upload job runs in the protected "production" environment
+#     and requires the repository owner's approval before it runs.
+#   - Concurrency uses the same group as release.yml for the same tag, so a
+#     normal publication and a recovery of one release can never overlap.
+name: Recover release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Official release version to recover (strict X.Y.Z, without the leading v).'
+        required: true
+        type: string
+
+# Same concurrency group as release.yml for the same release tag: a normal
+# publication and a recovery of one release can never run concurrently.
+concurrency:
+  group: parserdsr-release-refs/tags/v${{ github.event.inputs.version }}
+  cancel-in-progress: false
+
+# Ceiling for the reusable pipeline below. The pipeline's jobs declare their
+# own least-privilege permissions; this top-level key only sets the maximum
+# the called workflow may request (its GitHub Release job needs contents:
+# write).
+permissions:
+  contents: write
+  checks: read
+  actions: read
+
+jobs:
+  resolve:
+    name: Resolve release tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      source_ref: ${{ steps.resolve.outputs.source_ref }}
+    steps:
+      - name: Validate input and resolve the release tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          # Independent input validation: publish.py is not trusted here.
+          if ! printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "::error::Input '$VERSION' is not a strict X.Y.Z official release version. Development build versions (X.Y.Z-build-N) and malformed versions are never accepted by the recovery workflow."
+            exit 1
+          fi
+          tag="v$VERSION"
+          # The official release tag must exist on the remote repository.
+          ref_json=$(gh api "repos/mrWheel/parserDSMR/git/ref/tags/$tag" 2>/dev/null) || {
+            echo "::error::Tag $tag does not exist on the remote repository. Recovery applies only to releases whose tag was pushed. See publish.md (Recovery)."
+            exit 1
+          }
+          obj_type=$(printf '%s' "$ref_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["type"])')
+          obj_sha=$(printf '%s' "$ref_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
+          # An annotated tag ref points at a tag object; peel it to the commit.
+          # A lightweight tag ref points directly at the commit.
+          if [ "$obj_type" = "tag" ]; then
+            obj_sha=$(gh api "repos/mrWheel/parserDSMR/git/tags/$obj_sha" --jq .object.sha 2>/dev/null) || {
+              echo "::error::Could not peel the annotated tag object for $tag to a commit."
+              exit 1
+            }
+          fi
+          if ! printf '%s' "$obj_sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Could not resolve $tag to a commit SHA."
+            exit 1
+          fi
+          echo "Release tag $tag ($obj_type) resolves to commit $obj_sha."
+          echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "source_ref=$obj_sha" >> "$GITHUB_OUTPUT"
+
+  recover:
+    name: Recovery publication
+    needs: resolve
+    uses: ./.github/workflows/publish-pipeline.yml
+    with:
+      release_tag: ${{ needs.resolve.outputs.release_tag }}
+      source_ref: ${{ needs.resolve.outputs.source_ref }}
+      cleanup_builds: false

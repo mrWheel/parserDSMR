@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # parserDSMR - publishing workflow orchestrator
-# Date: 2026-12-20 · Build: 1
+# Date: 2026-12-21 · Build: 2
 #
 # One program that prepares, verifies and explicitly authorises the
 # publication of parserDSMR to its three distribution channels:
@@ -19,7 +19,15 @@
 # The version source of truth is PROG_VERSION in
 # components/parserDSMR/src/dsmr_parser.c. Every other release version field
 # (component manifest, library.properties, library.json, example manifests and
-# the documentation install lines) is synchronised from it.
+# the documentation install lines) is synchronised from it. Version
+# preparation resets PROG_BUILD (the development build counter in the same
+# file) to 0 and removes the empty .development marker file from the
+# repository root, so the official release tag never points at a commit
+# containing it (Arduino Library Registry protection). --publish refuses to
+# tag while the marker is present and restores it after the tag push. A
+# PROG_BUILD increment that reaches main creates a GitHub development build
+# pre-release through scripts/build_release.py and the Build release workflow;
+# that never publishes to a package registry.
 #
 # Run this in a terminal where idf.py, arduino-cli, arduino-lint and PlatformIO
 # (pio, or set $PIO) are on PATH for the test commands. Publication additionally
@@ -30,7 +38,14 @@
 #   - No command publishes. Only --publish can start a release, and only after
 #     every prerequisite passes and the owner types the exact confirmation.
 #   - Normal development (commits, pushes, PRs, merges, PROG_VERSION edits)
-#     never triggers publication.
+#     never triggers a registry publication. A PROG_BUILD increment that
+#     reaches main creates a GitHub development build pre-release only
+#     (scripts/build_release.py + the Build release workflow), never a
+#     package registry publication.
+#   - The empty .development marker file at the repository root marks
+#     development state. Version preparation removes it and --publish
+#     verifies its absence before tagging, then restores it after the tag
+#     push (Arduino Library Registry protection).
 #   - Existing tags and already published versions are never overwritten.
 #
 # See publish.md in the repository root for the complete guide.
@@ -64,6 +79,7 @@ COMPONENT_MANIFEST = COMPONENT_DIR / "idf_component.yml"
 LIBRARY_PROPERTIES = REPO / "library.properties"
 LIBRARY_JSON = REPO / "library.json"
 TEST_RESULTS = REPO / "testResults.md"
+DEVELOPMENT_MARKER = REPO / ".development"
 GENERATE_SRC = REPO / "scripts/generate-src.sh"
 PACKAGE_PIO = REPO / "scripts/package-platformio.sh"
 RUN_PIO_TESTS = REPO / "scripts/run-pio-tests.sh"
@@ -299,13 +315,22 @@ def sync_version_fields(target, changed):
     if version_key(target) < version_key(current):
         die("refusing to downgrade %s -> %s; use a higher version" % (current, target))
 
-    # PROG_VERSION itself.
+    # PROG_VERSION itself. Version preparation also resets the development
+    # build counter and removes the .development marker, so the new official
+    # version starts a fresh build series and its release tag never points at
+    # a commit containing the marker (Arduino Library Registry protection).
     if current != target:
         text = PARSER_C.read_text(encoding="utf-8")
         text = text.replace('PROG_VERSION = "v%s"' % current, 'PROG_VERSION = "v%s"' % target)
+        text, build_count = re.subn(r"PROG_BUILD = [0-9]+", "PROG_BUILD = 0", text, count=1)
         PARSER_C.write_text(text, encoding="utf-8")
         bump_source_header(PARSER_C)
         changed.append("PROG_VERSION: v%s -> v%s" % (current, target))
+        if build_count:
+            changed.append("PROG_BUILD: reset to 0")
+        if DEVELOPMENT_MARKER.exists():
+            DEVELOPMENT_MARKER.unlink()
+            changed.append(".development: removed for the official release tag")
 
     # ESP Component Registry manifest.
     text = COMPONENT_MANIFEST.read_text(encoding="utf-8")
@@ -977,6 +1002,17 @@ def publication_prerequisites(version):
 
     checks.append(check_generated_sources())
 
+    # Arduino Library Registry protection: the official release tag must never
+    # point at a commit containing the .development marker. Version
+    # preparation removes it; refuse to tag while it is present. A clean
+    # working tree (checked above) guarantees the file is absent from HEAD
+    # as well when it is absent here.
+    marker_present = DEVELOPMENT_MARKER.exists()
+    checks.append(Check("Development marker absent",
+                        PASS if not marker_present else FAIL,
+                        ".development absent" if not marker_present
+                        else ".development present; version preparation must remove it (see publish.md)"))
+
     head = git_head_commit()
     tag = "v%s" % version
     checks.append(Check("Release tag version valid", PASS if is_valid_tag(tag) else FAIL, tag))
@@ -1430,7 +1466,14 @@ def cmd_publish(dry_run=False):
         info("Publication cancelled (no exact confirmation received). Nothing was changed.")
         sys.exit(0)
 
-    # Confirmed. Create and push only the release tag for the verified commit.
+    # Confirmed. Re-verify the .development marker state immediately before
+    # creating the tag: the official release tag must never point at a commit
+    # containing the marker (Arduino Library Registry protection).
+    if DEVELOPMENT_MARKER.exists():
+        die(".development marker reappeared before publication; "
+            "refusing to create the official tag")
+
+    tagged_commit = git_head_commit()
     tag = "v%s" % version
     code, output = git("tag", tag)
     if code != 0:
@@ -1440,8 +1483,35 @@ def cmd_publish(dry_run=False):
         die("git push %s failed: %s (the tag exists locally; do NOT delete a remote tag "
             "to retry — investigate first)" % (tag, output))
 
+    # Restore the .development marker for continued development and push main
+    # so the repository returns to its normal development state. The official
+    # tag is already on GitHub at this point; a failed restore must be
+    # reported loudly but does not stop the publication pipeline.
+    restore_ok = True
+    DEVELOPMENT_MARKER.write_text("", encoding="utf-8")
+    code, output = git("add", ".development")
+    if code != 0:
+        restore_ok = False
+        info("WARNING: git add .development failed: %s" % output)
+    if restore_ok:
+        code, output = git("commit", "-m", "Restore .development marker for development")
+        if code != 0:
+            restore_ok = False
+            info("WARNING: committing the .development restore failed: %s" % output)
+    if restore_ok:
+        code, output = git("push", "origin", "main")
+        if code != 0:
+            restore_ok = False
+            info("WARNING: pushing main after the marker restore failed: %s" % output)
+    if not restore_ok:
+        info("")
+        info("The official tag %s is pushed and publication proceeds, but the" % tag)
+        info(".development marker restore exists locally only. Push main (or")
+        info("restore the empty .development file through a PR) to return the")
+        info("repository to its normal development state.")
+
     info("")
-    info("Tag %s pushed for commit %s." % (tag, git_head_commit()))
+    info("Tag %s pushed for commit %s." % (tag, tagged_commit))
     info("GitHub Actions is now publishing to the ESP Component Registry and the")
     info("PlatformIO Registry, and will create the GitHub Release when both succeed.")
     info("The Arduino Library Manager indexes the tag within about an hour.")
@@ -1579,20 +1649,30 @@ COMMANDS
   --resume X.Y.Z          Inspect an existing release and safely continue failed steps.
 
 WHAT EACH COMMAND DOES
-  Command            Modifies files   Runs tests   Creates packages   GitHub    Publishes
-  --status          no                no           no                 read      no
-  --check           no                no           no (temp only)     read      no
-  --sync            version files     no           no                 no        no
-  --version         version files     no           no                 no        no
-  --test            testResults.md    yes          no                 no        no
-  --package         dist/ (ignored)   no           yes                no        no
-  --prepare         version+results   yes          yes                no        no
-  --publish         tag only          no           validate           push tag  yes*
-  --resume          nothing           no           no                 rerun     recovery*
+  Command            Modifies files            Runs tests   Creates packages   GitHub         Publishes
+  --status          no                         no           no                 read           no
+  --check           no                         no           no (temp only)     read           no
+  --sync            version files              no           no                 no             no
+  --version         version files              no           no                 no             no
+  --test            testResults.md             yes          no                 no             no
+  --package         dist/ (ignored)            no           yes                no             no
+  --prepare         version+results, marker    yes          yes                no             no
+                    removed, PROG_BUILD=0
+  --publish         tag, then marker restore   no           validate           push tag+main  yes*
+  --resume          nothing                    no           no                 rerun          recovery*
 
   * --publish is the only command that can start a release, and only after every
     prerequisite passes and the owner types the exact confirmation. It pushes a
     tag; GitHub Actions performs the actual registry uploads.
+
+MARKER AND BUILD-NOTE HANDLING
+  Version preparation (--prepare/--version with a new version) resets PROG_BUILD
+  to 0 and removes the .development marker, so the official release tag never
+  points at a commit containing it (Arduino Library Registry protection).
+  --publish refuses to tag while the marker is present and restores it after
+  the tag push. A PROG_BUILD increment that reaches main creates a GitHub
+  development build pre-release (scripts/build_release.py, Build release
+  workflow) — never a registry publication.
 
 RECOMMENDED ORDER
   1. python3 scripts/publish.py --status

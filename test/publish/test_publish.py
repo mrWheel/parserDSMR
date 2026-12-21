@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # parserDSMR - automated tests for scripts/publish.py
-# Date: 2026-12-20 · Build: 1
+# Date: 2026-12-21 · Build: 2
 #
 # These tests exercise the publishing orchestrator against an isolated fixture
 # repository with every external effect stubbed: no real git command is run, no
@@ -141,6 +141,7 @@ class PublishTestBase(unittest.TestCase):
             "LIBRARY_PROPERTIES": fix / "library.properties",
             "LIBRARY_JSON": fix / "library.json",
             "TEST_RESULTS": fix / "testResults.md",
+            "DEVELOPMENT_MARKER": fix / ".development",
             "GENERATE_SRC": fix / "scripts/generate-src.sh",
             "PACKAGE_PIO": fix / "scripts/package-platformio.sh",
             "RUN_PIO_TESTS": fix / "scripts/run-pio-tests.sh",
@@ -395,6 +396,40 @@ class TestVersionSync(PublishTestBase):
     def test_consistent_repo_has_no_problems(self):
         self.assertEqual(self.publish.version_consistency_problems(), [])
 
+    def test_version_change_resets_prog_build_and_removes_marker(self):
+        # Version preparation resets the development build counter and removes
+        # the .development marker so the official tag never points at a
+        # commit containing it.
+        parser_c = self.fix / "components/parserDSMR/src/dsmr_parser.c"
+        parser_c.write_text(parser_c.read_text().replace("PROG_BUILD = 0", "PROG_BUILD = 7"),
+                            encoding="utf-8")
+        self.publish.DEVELOPMENT_MARKER.write_text("")
+        changed = []
+        self.publish.sync_version_fields("1.0.2", changed)
+        self.assertIn("PROG_BUILD = 0", parser_c.read_text(encoding="utf-8"))
+        self.assertFalse(self.publish.DEVELOPMENT_MARKER.exists())
+        self.assertTrue(any("PROG_BUILD: reset to 0" in c for c in changed))
+        self.assertTrue(any(".development" in c for c in changed))
+
+    def test_same_version_repair_keeps_marker_and_build_counter(self):
+        # A same-version repair is not a version preparation: the marker and
+        # the build counter must survive.
+        parser_c = self.fix / "components/parserDSMR/src/dsmr_parser.c"
+        parser_c.write_text(parser_c.read_text().replace("PROG_BUILD = 0", "PROG_BUILD = 7"),
+                            encoding="utf-8")
+        self.publish.DEVELOPMENT_MARKER.write_text("")
+        self.publish.cmd_version("1.0.1")
+        self.assertIn("PROG_BUILD = 7", parser_c.read_text(encoding="utf-8"))
+        self.assertTrue(self.publish.DEVELOPMENT_MARKER.exists())
+
+    def test_development_marker_present_blocks_publication(self):
+        self._make_publish_ready()
+        self.publish.DEVELOPMENT_MARKER.write_text("")
+        checks = self.publish.publication_prerequisites("1.0.1")
+        statuses = {c.name: c.status for c in checks}
+        self.assertEqual(statuses["Development marker absent"], "FAIL")
+        self.assertFalse(self.publish.prerequisites_pass(checks))
+
 
 # ===========================================================================
 # 7. Generated source consistency
@@ -602,15 +637,34 @@ class TestPublication(PublishTestBase):
         self.assertNotIn(["tag", "v1.0.1"], self.git_calls)
         self.assertEqual([c for c in self.git_calls if c and c[0] == "push"], [])
 
-    def test_publish_confirmed_creates_and_pushes_only_the_tag(self):
+    def test_publish_confirmed_creates_tag_and_restores_marker(self):
         self._make_publish_ready()
         self.confirm = True
         code, out, _ = self._run_cmd(self.publish.cmd_publish)
         self.assertEqual(code, 0)
         self.assertIn(["tag", "v1.0.1"], self.git_calls)
-        # Exactly one push, and it is the release tag — nothing else.
+        # The release tag is pushed first; then main carrying the restored
+        # .development marker. Nothing else is pushed.
         pushes = [c for c in self.git_calls if c and c[0] == "push"]
-        self.assertEqual(pushes, [["push", "origin", "v1.0.1"]])
+        self.assertEqual(pushes, [["push", "origin", "v1.0.1"], ["push", "origin", "main"]])
+        # The marker was restored for continued development and committed.
+        self.assertTrue(self.publish.DEVELOPMENT_MARKER.exists())
+        self.assertIn(["add", ".development"], self.git_calls)
+        self.assertTrue(any(c[:2] == ["commit", "-m"] for c in self.git_calls))
+
+    def test_publish_aborts_when_development_marker_present(self):
+        # Arduino Library Registry protection: the official release tag must
+        # never point at a commit containing .development. Version
+        # preparation removes it; publishing must refuse while it is present.
+        self._make_publish_ready()
+        self.publish.DEVELOPMENT_MARKER.write_text("")
+        self.confirm = True
+        code, _, err = self._run_cmd(self.publish.cmd_publish)
+        self.assertNotEqual(code, 0)
+        # Aborted before any confirmation, tag or push.
+        self.assertEqual(self.confirm_calls, [])
+        self.assertNotIn(["tag", "v1.0.1"], self.git_calls)
+        self.assertEqual([c for c in self.git_calls if c and c[0] == "push"], [])
 
     def test_publish_aborts_when_prerequisites_fail(self):
         self._make_publish_ready()

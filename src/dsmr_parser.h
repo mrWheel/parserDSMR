@@ -19,7 +19,7 @@
 //-- ==========================================================================
 //-- parserDSMR - DSMR/P1 telegram parser
 //-- File: include/dsmr_parser.h - public C API of the portable core
-//-- Date: 2026-12-20 · Build: 8
+//-- Date: 2026-12-21 · Build: 9
 //--
 //-- Portable ISO C11 core. This header uses standard C headers only and has
 //-- no ESP-IDF dependency. The same sources compile for the ESP-IDF component
@@ -515,9 +515,10 @@ const char *dsmrParserVersion(void);
 
 //-- Development build identifier. Independent of the official release version
 //-- returned by dsmrParserVersion(); it only tells apart development builds
-//-- that share the same release version. It is not a release version, carries
-//-- no distribution meaning, and changing it never triggers a publication.
-//-- See publish.md (Development build identification).
+//-- that share the same release version. It is not a release version and
+//-- carries no distribution meaning. An increment that reaches main creates a
+//-- GitHub development build pre-release (vX.Y.Z-build-N); it never triggers a
+//-- registry publication. See publish.md (Development build identification).
 uint32_t dsmrParserBuildNumber(void);
 
 #ifdef __cplusplus

@@ -45,7 +45,7 @@ jobs:
     name: Development build release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Full history: the comparison reads dsmr_parser.c at the commit
           # before the push as well.

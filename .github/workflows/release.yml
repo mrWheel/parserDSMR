@@ -58,3 +58,4 @@ jobs:
       release_tag: ${{ github.ref_name }}
       source_ref: ${{ github.sha }}
       cleanup_builds: true
+    secrets: inherit

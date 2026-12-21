@@ -1446,12 +1446,14 @@ class TestWorkflowDefinitions(PublishTestBase):
 
     def test_github_release_job_is_idempotent(self):
         text = self._read("publish-pipeline.yml")
-        view = text.find("gh release view")
-        create = text.find("gh release create")
+        view = text.find('gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"')
+        create = text.find('gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"')
         self.assertNotEqual(view, -1)
         self.assertNotEqual(create, -1)
         # An existing release is verified (and preserved) before any create.
         self.assertLess(view, create)
+        self.assertNotIn('gh release view "$RELEASE_TAG" >/dev/null', text)
+        self.assertNotIn('gh release create "$RELEASE_TAG" --title', text)
 
     def test_classification_patterns_match_build_release_py(self):
         pipeline = self._read("publish-pipeline.yml")

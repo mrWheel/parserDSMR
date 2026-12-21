@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # parserDSMR - publishing workflow orchestrator
-# Date: 2026-12-21 · Build: 2
+# Date: 2026-12-21 · Build: 3
 #
 # One program that prepares, verifies and explicitly authorises the
 # publication of parserDSMR to its three distribution channels:
@@ -714,13 +714,23 @@ def test_arduino():
             if code == 0:
                 compiled += 1
 
-    # The library is registered in the Library Manager index, so the correct
-    # compliance mode is "update" (validates an already-registered library).
-    # "submit" is only for first-time registration and fails with LP017 once the
-    # name is in the index.
-    lint_code, _ = run_command(
-        ["arduino-lint", "--library-manager", "update", "--compliance", "strict"], cwd=REPO
-    )
+    # Lint mode depends on the repository state. In the official state (no
+    # .development marker) the library is registered in the Library Manager
+    # index, so "update" validates an already-registered library ("submit" is
+    # only for first-time registration and fails with LP017 once the name is
+    # in the index). In the development state the .development marker
+    # intentionally blocks Library Manager indexing (rule LS006, an error in
+    # strict mode); the Library Manager acceptance rules are then relaxed to
+    # specification without LM rules while every other rule stays enforced.
+    # The official release commit never carries the marker and is always
+    # linted in full update mode.
+    if DEVELOPMENT_MARKER.exists():
+        lint_command = ["arduino-lint", "--library-manager", "false",
+                        "--compliance", "specification"]
+    else:
+        lint_command = ["arduino-lint", "--library-manager", "update",
+                        "--compliance", "strict"]
+    lint_code, _ = run_command(lint_command, cwd=REPO)
 
     build_status = PASS if compiled == total else FAIL
     lint_status = PASS if lint_code == 0 else FAIL

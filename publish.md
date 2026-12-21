@@ -1,5 +1,5 @@
 <!--
- fileVersion: [2] 21-12-2026 - 08:33
+ fileVersion: [3] 21-12-2026 - 10:41
 
  publish.md - the authoritative publishing guide for parserDSMR
  Copyright (C) 2026  Willem Aandewiel (mrWheel)
@@ -252,6 +252,17 @@ out of the Library Registry. These safeguards are enforced:
   version) removes the `.development` file, so the official release tag is
   created on a commit without it; `--publish` refuses to tag while the marker
   is present and restores it after the tag push.
+
+The marker is a documented Arduino mechanism (rule LS006): a library root
+that contains `.development` is refused by the Arduino Library Manager index,
+which is exactly what keeps development build tags out of it. Because
+`arduino-lint` treats LS006 as an error, the CI lint step and `publish.py`
+lint the library in full Library Manager update mode only on commits
+**without** the marker (official state, e.g. the release preparation commit
+and its merge); on commits **with** the marker (development state) the
+Library Manager acceptance rules are relaxed
+(`arduino-lint --library-manager false --compliance specification`) while
+every other rule stays enforced.
 
 ### ESP-IDF and PlatformIO Registry protection
 

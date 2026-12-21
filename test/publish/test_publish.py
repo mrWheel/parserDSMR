@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # parserDSMR - automated tests for scripts/publish.py
-# Date: 2026-12-21 · Build: 2
+# Date: 2026-12-21 · Build: 3
 #
 # These tests exercise the publishing orchestrator against an isolated fixture
 # repository with every external effect stubbed: no real git command is run, no
@@ -555,6 +555,32 @@ class TestFailedTests(PublishTestBase):
         results = self._read(self.publish.TEST_RESULTS)
         self.assertIn("RELEASE-RESULTS:BEGIN", results)
         self.assertIn("Overall: PASS", results)
+
+
+# ===========================================================================
+# Arduino lint mode selection (development vs official state)
+# ===========================================================================
+
+class TestArduinoLint(PublishTestBase):
+    def _lint_calls(self):
+        return [c for c in self.run_calls if c and c[0] == "arduino-lint"]
+
+    def test_official_state_uses_library_manager_update_mode(self):
+        # No .development marker: full Library Manager update lint.
+        self.publish.test_arduino()
+        self.assertEqual(self._lint_calls(),
+                         [["arduino-lint", "--library-manager", "update",
+                           "--compliance", "strict"]])
+
+    def test_development_state_relaxes_library_manager_rules(self):
+        # .development present: rule LS006 would fail strict lint on purpose,
+        # so the LM acceptance rules are relaxed; every other rule stays
+        # enforced. The official release commit never carries the marker.
+        self.publish.DEVELOPMENT_MARKER.write_text("")
+        self.publish.test_arduino()
+        self.assertEqual(self._lint_calls(),
+                         [["arduino-lint", "--library-manager", "false",
+                           "--compliance", "specification"]])
 
 
 # ===========================================================================

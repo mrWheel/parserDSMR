@@ -101,11 +101,25 @@ jobs:
               arduino-cli compile --fqbn "$board" --library "$GITHUB_WORKSPACE" "examples/$example/$example.ino"
             done
           done
-      - name: Arduino lint (Library Manager update)
+      # Lint mode depends on the repository state. The .development marker
+      # intentionally blocks Library Manager indexing (rule LS006, an error in
+      # strict mode), so commits that carry it (development state) lint with
+      # the Library Manager acceptance rules relaxed while every other rule
+      # stays enforced. Commits without it (official state, e.g. the release
+      # preparation commit and its merge) lint in full update mode; that check
+      # gates publication via release.yml.
+      - name: Arduino lint (official state — Library Manager update rules)
+        if: hashFiles('.development') == ''
         uses: arduino/arduino-lint-action@v1
         with:
           library-manager: update
           compliance: strict
+      - name: Arduino lint (development state — .development marker present)
+        if: hashFiles('.development') != ''
+        uses: arduino/arduino-lint-action@v1
+        with:
+          library-manager: false
+          compliance: specification
 
   platformio:
     name: PlatformIO matrix

@@ -19,7 +19,7 @@
 //-- ==========================================================================
 //-- parserDSMR - DSMR/P1 telegram parser
 //-- File: src/dsmr_parser.c - public API, framing glue and event dispatch
-//-- Date: 2026-12-21 · Build: 13
+//-- Date: 2026-12-21 · Build: 14
 //--
 //-- The parser owns no memory of its own. The workspace is carved into the
 //-- telegram buffer, the field array, and the deep copies of the M-Bus
@@ -57,7 +57,7 @@ static const char *PROG_VERSION = "v1.0.1";
 //-- Build releases never reach the ESP Component Registry, the PlatformIO
 //-- Registry or the Arduino Library Registry; version preparation resets this
 //-- counter to 0. See publish.md (Development build identification).
-static const uint32_t PROG_BUILD = 0;
+static const uint32_t PROG_BUILD = 1;
 
 //-- --------------------------------------------------------------------------
 //-- Small helpers

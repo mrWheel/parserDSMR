@@ -1,5 +1,5 @@
 <!--
- fileVersion: [7] 21-12-2026 - 08:36
+ fileVersion: [8] 21-12-2026 - 10:56
     parserDSMR - test approach, fixture material and the latest release test results
     Copyright (C) 2026  Willem Aandewiel (mrWheel)
 
@@ -19,7 +19,7 @@
 
 # parserDSMR — test results
 
-**Date:** 2026-12-21 · **Build:** 14
+**Date:** 2026-12-21 · **Build:** 15
 
 This file records how parserDSMR is tested, which telegrams are used as
 test material, and the result of the most recent run. It covers every
@@ -72,6 +72,11 @@ Toolchains: arduino-cli arduino-cli  Version: 1.6.1 Commit: Homebrew Date: 2026-
 task changes documentation and publishing tooling only; the C core is
 untouched, so the fixture coverage of section 3 is unchanged. The full
 release suite above was not re-run.
+
+**Development run (2026-12-21, branch `issue18-prog-build-1`, issue #18):**
+`cd test/host && make run` → **2161 checks, 0 failures** (PASS). This change
+raises `PROG_BUILD` to 1 only; the parser logic and the fixture coverage of
+section 3 are unchanged. The full release suite above was not re-run.
 
 ## 3. Test telegrams (fixture catalogue)
 

@@ -1,5 +1,5 @@
 <!--
- fileVersion: [8] 20-12-2026 - 12:17
+ fileVersion: [9] 21-12-2026 - 15:58
 
  PUBLISHING.md - how to publish a component to the ESP Component Registry.
  Copyright (C) 2026 Willem Aandewiel (mrWheel)
@@ -185,10 +185,10 @@ that the tag matches every version field and that the host tests pass,
 then publishes to the ESP Component Registry (`compote`, secret
 `ESPIDF_COMPONENT_REGISTRY_TOKEN`) and to the PlatformIO Registry
 (`pio pkg publish`, secret `PLATFORMIO_AUTH_TOKEN`), and finally creates
-the GitHub Release. The two publish jobs sit behind the protected
-`production` environment — configure required reviewers for that
-environment in the repository settings so a human approves every
-publication.
+the GitHub Release. The two publish jobs use the `production` environment,
+which must not have required reviewers or a wait timer. The exact
+version-specific confirmation in `scripts/publish.py` is the only manual
+approval gate; after that confirmation the workflow continues automatically.
 
 Arduino Library Manager is not a publish step: it indexes the tag
 automatically. Publication to the three channels is not atomic — one

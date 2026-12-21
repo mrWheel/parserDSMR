@@ -21,7 +21,7 @@
 # which shows the recovery plan, requires the exact RESUME X.Y.Z confirmation
 # and then dispatches this workflow. The workflow validates its inputs
 # independently of publish.py: a direct dispatch bypasses no safety check and
-# no production approval requirement.
+# is accepted only when initiated by the repository owner.
 #
 # Safety properties:
 #   - The input must be a strict X.Y.Z official release version. Development
@@ -35,8 +35,9 @@
 #   - Already published package versions are skipped, never overwritten; only
 #     confirmed-missing versions are published. An existing GitHub Release is
 #     preserved.
-#   - Every registry upload job runs in the protected "production" environment
-#     and requires the repository owner's approval before it runs.
+#   - Every registry upload job runs in the "production" environment without a
+#     second manual approval gate. scripts/publish.py provides the explicit
+#     version-specific owner confirmation.
 #   - Concurrency uses the same group as release.yml for the same tag, so a
 #     normal publication and a recovery of one release can never overlap.
 name: Recover release
@@ -67,6 +68,7 @@ permissions:
 jobs:
   resolve:
     name: Resolve release tag
+    if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
     permissions:
       contents: read

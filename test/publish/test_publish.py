@@ -79,7 +79,7 @@ class PublishTestBase(unittest.TestCase):
         self.http_calls = []
         self.http_responses = {}
         self.secrets = ("PASS", "configured")
-        self.env_protected = ("PASS", "protected")
+        self.env_protected = ("PASS", "automatic")
         self.ci = ("PASS", "ok")
         self.workflow = ("PASS", "present")
         self.tools_missing = set()
@@ -328,7 +328,7 @@ class PublishTestBase(unittest.TestCase):
         self.arduino_index_libraries = []
         self.diff_rc = 0
         self.secrets = ("PASS", "configured")
-        self.env_protected = ("PASS", "protected")
+        self.env_protected = ("PASS", "automatic")
         self.ci = ("PASS", "ok")
         self.workflow = ("PASS", "present")
 
@@ -679,12 +679,41 @@ class TestPrerequisites(PublishTestBase):
         self.assertEqual(statuses["Publication credentials configured"], "FAIL")
         self.assertFalse(self.publish.prerequisites_pass(checks))
 
-    def test_unprotected_environment_blocks_publication(self):
+    def test_environment_without_manual_gate_allows_publication(self):
         self._make_publish_ready()
-        self.env_protected = ("FAIL", "no protection rules")
+        self.env_protected = (
+            "PASS",
+            "production environment exists without manual approval gates")
         checks = self.publish.publication_prerequisites("1.0.1")
         statuses = {c.name: c.status for c in checks}
-        self.assertEqual(statuses["Production environment protected"], "FAIL")
+        self.assertEqual(statuses["Production environment automatic"], "PASS")
+        self.assertTrue(self.publish.prerequisites_pass(checks))
+
+    def test_manual_environment_gate_blocks_publication(self):
+        self._make_publish_ready()
+        self.env_protected = ("FAIL", "remove manual approval gates: required_reviewers")
+        checks = self.publish.publication_prerequisites("1.0.1")
+        statuses = {c.name: c.status for c in checks}
+        self.assertEqual(statuses["Production environment automatic"], "FAIL")
+        self.assertFalse(self.publish.prerequisites_pass(checks))
+
+    def test_environment_without_protection_rules_is_valid(self):
+        fresh = load_publish()
+        with mock.patch.object(fresh, "gh_available", return_value=True), \
+                mock.patch.object(fresh, "run_command",
+                                  return_value=(0, "\n")):
+            self.assertEqual(
+                fresh.gh_environment_protected(),
+                ("PASS", "production environment exists without manual approval gates"))
+
+    def test_environment_required_reviewers_are_rejected(self):
+        fresh = load_publish()
+        with mock.patch.object(fresh, "gh_available", return_value=True), \
+                mock.patch.object(fresh, "run_command",
+                                  return_value=(0, "required_reviewers\n")):
+            self.assertEqual(
+                fresh.gh_environment_protected(),
+                ("FAIL", "remove manual approval gates: required_reviewers"))
 
     def test_ci_failure_blocks_publication(self):
         self._make_publish_ready()
@@ -1177,6 +1206,9 @@ class TestResumeConfirmation(PublishTestBase):
             with mock.patch("builtins.input", return_value="RESUME 1.0.1"):
                 self.assertTrue(fresh.confirm_resume("1.0.1"))
         self.assertIn("RESUME 1.0.1", out.getvalue())
+        self.assertIn("continues automatically", out.getvalue())
+        self.assertNotIn("requires production environment approval",
+                         out.getvalue())
 
     def test_wrong_or_empty_confirmation_rejected(self):
         fresh = load_publish()
@@ -1386,6 +1418,12 @@ class TestWorkflowDefinitions(PublishTestBase):
         text = self._read("publish-pipeline.yml")
         self.assertGreaterEqual(text.count("environment: production"), 2)
 
+    def test_publication_entry_points_are_owner_only(self):
+        release = self._read("release.yml")
+        recover = self._read("recover-release.yml")
+        self.assertIn("if: github.actor == github.repository_owner", release)
+        self.assertIn("if: github.actor == github.repository_owner", recover)
+
     def test_esp_component_archive_paths_are_normalized(self):
         text = self._read("publish-pipeline.yml")
         self.assertIn("sed 's#^\\./##'", text)
@@ -1393,6 +1431,9 @@ class TestWorkflowDefinitions(PublishTestBase):
         self.assertIn('sub(/^\\.\\//, "", normalized)', text)
         self.assertIn('tar -xzOf "$archive" "$manifest_member"', text)
         self.assertNotIn('tar -xzOf "$archive" ./idf_component.yml', text)
+        self.assertIn(
+            r're.search(r"(?m)^version:\s*[\"\x27]?([0-9]+\.[0-9]+\.[0-9]+)'
+            r'[\"\x27]?\s*$"', text)
         self.assertIn(
             "for required in idf_component.yml CMakeLists.txt README.md "
             "src/dsmr_parser.c include/dsmr_parser.h; do", text)

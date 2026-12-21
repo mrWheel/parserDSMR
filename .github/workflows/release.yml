@@ -53,6 +53,7 @@ permissions:
 jobs:
   release:
     name: Official release publication
+    if: github.actor == github.repository_owner
     uses: ./.github/workflows/publish-pipeline.yml
     with:
       release_tag: ${{ github.ref_name }}

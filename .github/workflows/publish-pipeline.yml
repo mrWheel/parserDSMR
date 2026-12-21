@@ -38,8 +38,9 @@
 #   - The GitHub Release is created only after both registry jobs succeed, and
 #     an existing GitHub Release (with its notes and assets) is preserved: it
 #     is verified and reported, never recreated or replaced.
-#   - All registry upload jobs run in the protected "production" environment
-#     (required reviewers approve every upload; see publish.md).
+#   - All registry upload jobs use the "production" environment, but the
+#     version-specific confirmation in scripts/publish.py is the sole human
+#     approval gate; the environment has no required reviewers.
 #   - Credentials come from GitHub Secrets, are checked for presence before
 #     any publication attempt, and are never printed.
 name: Publish pipeline
@@ -275,7 +276,7 @@ jobs:
             echo "::error::Component archive does not contain idf_component.yml."
             exit 1
           fi
-          packaged_version=$(tar -xzOf "$archive" "$manifest_member" | grep -Eo '^version: "[0-9.]+"' | grep -Eo '[0-9][0-9.]*')
+          packaged_version=$(tar -xzOf "$archive" "$manifest_member" | python3 -c 'import re, sys; match = re.search(r"(?m)^version:\s*[\"\x27]?([0-9]+\.[0-9]+\.[0-9]+)[\"\x27]?\s*$", sys.stdin.read()); print(match.group(1) if match else "")')
           if [ -z "$packaged_version" ]; then
             echo "::error::Component archive idf_component.yml does not contain a valid version."
             exit 1

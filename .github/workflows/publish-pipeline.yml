@@ -417,13 +417,13 @@ jobs:
           # An existing GitHub Release is preserved: its notes and assets are
           # never replaced. This makes the job idempotent and safe for recovery
           # of releases whose GitHub Release already exists.
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            url=$(gh release view "$RELEASE_TAG" --json url --jq .url 2>/dev/null || true)
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            url=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url 2>/dev/null || true)
             echo "GitHub Release $RELEASE_TAG already exists; preserving it (notes and assets untouched): $url"
             echo "state=preserved" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          gh release create "$RELEASE_TAG" --title "parserDSMR $version" --generate-notes
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "parserDSMR $version" --generate-notes
           echo "GitHub Release $RELEASE_TAG created."
           echo "state=created" >> "$GITHUB_OUTPUT"
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # parserDSMR - automated tests for scripts/publish.py
-# Date: 2026-12-21 · Build: 3
+# Date: 2026-12-21 · Build: 4
 #
 # These tests exercise the publishing orchestrator against an isolated fixture
 # repository with every external effect stubbed: no real git command is run, no
@@ -54,6 +54,11 @@ class PublishTestBase(unittest.TestCase):
             "remote_tags": [],
             "local_main": "abc1234def567890",
             "remote_main": "abc1234def567890",
+            "local_tag_commits": {},    # tag -> commit for local tags
+            "remote_tag_commits": {},   # tag -> commit for remote tags
+            "annotated_tags": set(),    # tags that are annotated (peeled ref)
+            "tag_tree": {},             # "commit:path" -> file content
+            "tag_marker": False,        # .development present in the tagged tree
         }
         self.git_calls = []
         self.run_calls = []
@@ -64,8 +69,15 @@ class PublishTestBase(unittest.TestCase):
         self.esp_ok = True
         self.pio_latest = None    # latest PlatformIO version (None = not found)
         self.pio_ok = True
-        self.arduino_version = None
-        self.arduino_ok = True
+        # Arduino Library Manager detection runs through the REAL function
+        # against these stubs: the local arduino-cli index and the
+        # authoritative HTTP index cross-check.
+        self.arduino_cli_rc = 0
+        self.arduino_cli_output = "No libraries matching parserDSMR\n"
+        self.arduino_index_ok = True
+        self.arduino_index_libraries = []
+        self.http_calls = []
+        self.http_responses = {}
         self.secrets = ("PASS", "configured")
         self.env_protected = ("PASS", "protected")
         self.ci = ("PASS", "ok")
@@ -73,6 +85,18 @@ class PublishTestBase(unittest.TestCase):
         self.tools_missing = set()
         self.confirm = True       # result of the publication confirmation
         self.resume_confirm = True
+        # Recovery-specific stub state.
+        self.gh_runs_by_commit = {}   # commit -> list of release run dicts
+        self.gh_run_lookups = []      # commits queried for release runs
+        self.release_exists_result = (True,
+                                      "https://github.com/mrWheel/parserDSMR/releases/tag/vX")
+        self.compat_result = ("FAIL",
+                              "the historical workflow lacks: ESP-IDF environment "
+                              "initialization before compote; rerunning the original "
+                              "run is not sufficient")
+        self.recovery_workflow = ("PASS", "recover-release.yml present on main")
+        self.dispatch_result = (True, "987654")
+        self.dispatch_calls = []
 
         self.fix = self._create_fixture(self.tmp)
         self._apply_patches()
@@ -157,14 +181,20 @@ class PublishTestBase(unittest.TestCase):
             ("git", self._fake_git),
             ("run_command", self._fake_run_command),
             ("tool_path", self._fake_tool_path),
+            ("http_get_json", self._fake_http),
             ("esp_published_versions", self._fake_esp),
             ("pio_latest_version", self._fake_pio),
-            ("arduino_indexed_version", self._fake_arduino),
             ("gh_secrets_configured", lambda: self.secrets),
             ("gh_environment_protected", lambda: self.env_protected),
             ("gh_ci_status_for_commit", lambda sha: self.ci),
             ("gh_release_workflow_exists", lambda: self.workflow),
+            ("gh_latest_main_ci", lambda: ("PASS", "completed:success stub")),
             ("gh_available", lambda: True),
+            ("gh_release_runs_for_commit", self._fake_gh_release_runs),
+            ("gh_release_exists", lambda tag: self.release_exists_result),
+            ("gh_historical_workflow_compatibility", lambda sha: self.compat_result),
+            ("gh_recovery_workflow_available", lambda: self.recovery_workflow),
+            ("gh_dispatch_recovery", self._fake_dispatch),
             ("confirm_publication", self._fake_confirm_publish),
             ("confirm_resume", self._fake_confirm_resume),
             ("check_distribution_packages", lambda version: p.Check("Distribution packages", "PASS", "stubbed")),
@@ -195,10 +225,35 @@ class PublishTestBase(unittest.TestCase):
                 pref = pat[:-1]
                 return 0, " ".join(t for t in st["local_tags"] if t.startswith(pref))
             return 0, (pat if pat in st["local_tags"] else "")
+        if args[:1] == ["rev-list"]:
+            # rev-list -n 1 <tag>: resolve a local tag to its commit.
+            tag = args[-1]
+            commit = st["local_tag_commits"].get(tag)
+            if commit:
+                return 0, commit
+            return 128, "fatal: ambiguous argument '%s'" % tag
         if args[:2] == ["ls-remote", "--tags"]:
-            return 0, "\n".join("0" * 40 + "\trefs/tags/" + t for t in st["remote_tags"])
+            lines = []
+            for tag_name in st["remote_tags"]:
+                commit = st["remote_tag_commits"].get(tag_name, "0" * 40)
+                lines.append("%s\trefs/tags/%s" % (commit, tag_name))
+                if tag_name in st["annotated_tags"]:
+                    lines.append("%s\trefs/tags/%s^{}" % (commit, tag_name))
+            return 0, "\n".join(lines)
         if args[:2] == ["ls-remote", "origin"]:
             return 0, st["remote_main"] + "\trefs/heads/main"
+        if args[:1] == ["show"]:
+            # git show <commit>:<path> — the tagged tree contents.
+            spec = args[1] if len(args) > 1 else ""
+            content = st["tag_tree"].get(spec)
+            if content is None:
+                return 128, "fatal: path '%s' does not exist" % spec
+            return 0, content
+        if args[:1] == ["cat-file"]:
+            # cat-file -e <commit>:.development — marker presence in the tree.
+            if args[-1].endswith(":.development") and st["tag_marker"]:
+                return 0, ""
+            return 128, "fatal: not a valid object name"
         return 0, ""
 
     def _fake_run_command(self, command, cwd=None, env=None):
@@ -209,10 +264,26 @@ class PublishTestBase(unittest.TestCase):
             return 0, "regenerated src/"
         if cmd and cmd[0] == "diff":
             return self.diff_rc, ("" if self.diff_rc == 0 else "Files differ")
+        if cmd and cmd[0] == "arduino-cli":
+            # The real arduino_indexed_versions() runs against this stub.
+            return self.arduino_cli_rc, self.arduino_cli_output
         for substr, resp in self.canned.items():
             if substr in joined:
                 return resp
         return 0, ""
+
+    def _fake_http(self, url, timeout=20):
+        self.http_calls.append(url)
+        if self.publish.ARDUINO_INDEX_URL in url:
+            # The authoritative Arduino index cross-check, driven by the
+            # arduino_index_ok / arduino_index_libraries knobs.
+            if not self.arduino_index_ok:
+                return False, "network failure"
+            return True, {"libraries": self.arduino_index_libraries}
+        for substr, resp in self.http_responses.items():
+            if substr in url:
+                return resp
+        return False, "no canned response for %s" % url
 
     def _fake_confirm_publish(self, version):
         self.confirm_calls.append(("publish", version))
@@ -229,18 +300,21 @@ class PublishTestBase(unittest.TestCase):
 
     def _fake_esp(self):
         if not self.esp_ok:
-            return "UNAVAILABLE", []
-        return "PASS", list(self.esp_versions)
+            return "UNAVAILABLE", [], "network failure"
+        return "PASS", list(self.esp_versions), ""
 
     def _fake_pio(self):
         if not self.pio_ok:
-            return "UNAVAILABLE", None
-        return "PASS", self.pio_latest
+            return "UNAVAILABLE", None, "network failure"
+        return "PASS", self.pio_latest, ""
 
-    def _fake_arduino(self):
-        if not self.arduino_ok:
-            return "UNAVAILABLE", None
-        return "PASS", self.arduino_version
+    def _fake_gh_release_runs(self, sha):
+        self.gh_run_lookups.append(sha)
+        return list(self.gh_runs_by_commit.get(sha, []))
+
+    def _fake_dispatch(self, version):
+        self.dispatch_calls.append(version)
+        return self.dispatch_result
 
     # -- helpers ----------------------------------------------------------
     def _make_publish_ready(self, version="1.0.1"):
@@ -250,7 +324,8 @@ class PublishTestBase(unittest.TestCase):
                               local_tags=[], remote_tags=[])
         self.esp_versions = ["1.0.0"]      # target version absent everywhere
         self.pio_latest = "1.0.0"
-        self.arduino_version = None
+        self.arduino_cli_output = "No libraries matching parserDSMR\n"
+        self.arduino_index_libraries = []
         self.diff_rc = 0
         self.secrets = ("PASS", "configured")
         self.env_protected = ("PASS", "protected")
@@ -271,6 +346,14 @@ class PublishTestBase(unittest.TestCase):
             code = exc.code if exc.code is not None else 0
         return code, out.getvalue(), err.getvalue()
 
+    def _snapshot(self):
+        """Byte snapshot of the fixture repository (read-only check helper)."""
+        snap = {}
+        for path in sorted(self.fix.rglob("*")):
+            if path.is_file():
+                snap[str(path.relative_to(self.fix))] = path.read_bytes()
+        return snap
+
 
 # ===========================================================================
 # 1-2. Help and no-parameter behaviour
@@ -287,6 +370,9 @@ class TestHelp(PublishTestBase):
         self.assertIn("COMMANDS", text)
         self.assertIn("--publish", text)
         self.assertIn("RECOMMENDED ORDER", text)
+        # The help documents the recovery commands and their side effects.
+        self.assertIn("--resume X.Y.Z --dry-run", text)
+        self.assertIn("RECOVERY", text)
         # No file was modified.
         self.assertEqual(before, self._snapshot())
 
@@ -303,12 +389,9 @@ class TestHelp(PublishTestBase):
         with self.assertRaises(SystemExit):
             self.publish.main(["--status", "--check"])
 
-    def _snapshot(self):
-        snap = {}
-        for path in sorted(self.fix.rglob("*")):
-            if path.is_file():
-                snap[str(path.relative_to(self.fix))] = path.read_bytes()
-        return snap
+    def test_dry_run_alone_is_rejected(self):
+        with self.assertRaises(SystemExit):
+            self.publish.main(["--dry-run"])
 
 
 # ===========================================================================
@@ -712,7 +795,6 @@ class TestPartialPublication(PublishTestBase):
         # ESP missing 1.0.1, PlatformIO has it: the real v1.0.1 situation.
         self.esp_versions = ["1.0.0"]
         self.pio_latest = "1.0.1"
-        self.arduino_version = None
         state = self.publish.channel_publication_state("1.0.1")
         self.assertEqual(state["espressif"], "NOT_PUBLISHED")
         self.assertEqual(state["platformio"], "PUBLISHED")
@@ -721,7 +803,7 @@ class TestPartialPublication(PublishTestBase):
     def test_all_published_detected(self):
         self.esp_versions = ["1.0.1"]
         self.pio_latest = "1.0.1"
-        self.arduino_version = "1.0.1"
+        self.arduino_cli_output = 'Name: "parserDSMR"\n  Versions: [1.0.1]\n'
         state = self.publish.channel_publication_state("1.0.1")
         self.assertEqual(set(state.values()), {"PUBLISHED"})
 
@@ -729,6 +811,21 @@ class TestPartialPublication(PublishTestBase):
         self.esp_ok = False
         state = self.publish.channel_publication_state("1.0.1")
         self.assertEqual(state["espressif"], "UNKNOWN")
+
+    def test_pio_version_older_than_latest_is_inconclusive(self):
+        # The PlatformIO CLI only reports the latest version. When a newer
+        # version is published, the state of an older one cannot be confirmed;
+        # it must never be treated as confirmed absent.
+        self.esp_versions = ["1.0.1"]
+        self.pio_latest = "1.0.2"
+        state = self.publish.channel_publication_state("1.0.1")
+        self.assertEqual(state["platformio"], "UNKNOWN")
+
+    def test_pio_version_higher_than_latest_is_confirmed_absent(self):
+        self.esp_versions = ["1.0.1"]
+        self.pio_latest = "1.0.0"
+        state = self.publish.channel_publication_state("1.0.1")
+        self.assertEqual(state["platformio"], "NOT_PUBLISHED")
 
     def test_published_version_blocks_prepare(self):
         self.esp_versions = ["1.0.1"]
@@ -742,54 +839,583 @@ class TestPartialPublication(PublishTestBase):
 # ===========================================================================
 
 class TestRecovery(PublishTestBase):
-    def _stub_resume_run(self):
-        # A release run whose head matches the current commit, with one failed job.
-        self.canned["gh run list"] = (0, "555 push completed:failure abc1234\n")
-        self.canned["gh run view"] = (
-            0, "Pre-release validation=success\n"
-               "Publish ESP-IDF component=failure\n"
-               "Publish PlatformIO package=success\n"
-               "GitHub Release=skipped\n")
-        self.canned["gh run rerun"] = (0, "rerun triggered")
+    """Recovery of a partially published official release.
 
-    def test_resume_requires_confirmation_and_reruns_failed_jobs(self):
-        self._make_publish_ready()
-        self.git_state["remote_tags"] = ["v1.0.1"]
-        self._stub_resume_run()
+    The scenarios mirror the real v1.0.1 situation: the release tag points at
+    an older commit than the current main HEAD, the original release workflow
+    run failed, one registry is missing the version while another already has
+    it, and the GitHub Release already exists.
+    """
+
+    TAG_COMMIT = "c29a3fef2d44ec6a2c6423b9dcb89734548966b7"
+    HEAD_COMMIT = "ae4a1ffdadf5cef6aedefc5958493f826dde6dfd"
+
+    def _stub_tag_tree(self, commit, version):
+        """A tagged tree whose version fields all agree with `version`."""
+        self.git_state["tag_tree"] = {
+            "%s:components/parserDSMR/src/dsmr_parser.c" % commit:
+                'static const char *PROG_VERSION = "v%s";\n'
+                'static const uint32_t PROG_BUILD = 0;\n' % version,
+            "%s:library.properties" % commit:
+                "name=parserDSMR\nversion=%s\n" % version,
+            "%s:library.json" % commit:
+                json.dumps({"name": "parserDSMR", "version": version}),
+            "%s:components/parserDSMR/idf_component.yml" % commit:
+                'version: "%s"\n' % version,
+        }
+        self.git_state["tag_marker"] = False
+
+    def _stub_release(self, version="1.0.1"):
+        """The real v1.0.1 situation, fully stubbed.
+
+        HEAD differs from the tag commit; the original run exists for the TAG
+        commit; ESP misses the version, PlatformIO and Arduino have it, and
+        the GitHub Release exists.
+        """
+        self.git_state["head"] = self.HEAD_COMMIT
+        self.git_state["remote_tags"] = ["v%s" % version]
+        self.git_state["remote_tag_commits"] = {"v%s" % version: self.TAG_COMMIT}
+        self.git_state["local_tags"] = ["v%s" % version]
+        self.git_state["local_tag_commits"] = {"v%s" % version: self.TAG_COMMIT}
+        self._stub_tag_tree(self.TAG_COMMIT, version)
+        self.esp_versions = ["1.0.0"]
+        self.pio_latest = version
+        self.arduino_cli_output = 'Name: "parserDSMR"\n  Versions: [%s]\n' % version
+        self.gh_runs_by_commit[self.TAG_COMMIT] = [
+            {"databaseId": 555, "event": "push", "status": "completed",
+             "conclusion": "failure", "headSha": self.TAG_COMMIT,
+             "createdAt": "2026-12-20T11:45:01Z"}]
+        self.compat_result = ("FAIL", "the historical workflow lacks: ESP-IDF "
+                              "environment initialization before compote; "
+                              "rerunning the original run is not sufficient")
+        self.release_exists_result = (
+            True, "https://github.com/mrWheel/parserDSMR/releases/tag/v%s" % version)
+        self.recovery_workflow = ("PASS", "recover-release.yml present on main")
+        self.dispatch_result = (True, "987654")
+
+    def _dispatch_calls(self):
+        # gh_dispatch_recovery is stubbed at the function level; it records
+        # the dispatched version here instead of going through run_command.
+        return list(self.dispatch_calls)
+
+    # -- tag resolution -----------------------------------------------------
+
+    def test_resume_resolves_the_tag_commit_not_head(self):
+        # The original bug: recovery searched for a workflow run matching the
+        # current HEAD of main instead of the commit referenced by the tag.
+        self._stub_release()
+        # A decoy run exists for the HEAD commit; recovery must never use it.
+        self.gh_runs_by_commit[self.HEAD_COMMIT] = [
+            {"databaseId": 999, "event": "push", "status": "completed",
+             "conclusion": "success", "headSha": self.HEAD_COMMIT,
+             "createdAt": "2026-12-21T00:00:00Z"}]
         self.resume_confirm = True
         code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
         self.assertEqual(code, 0)
-        # Confirmation was requested exactly once.
-        self.assertEqual(self.confirm_calls, [("resume", "1.0.1")])
-        # The failed job of the SAME run was re-run with --failed.
-        self.assertIn(["gh", "run", "rerun", "555", "--failed"], self.run_calls)
-        # Per-channel status was reported.
-        self.assertIn("Publish ESP-IDF component", out)
+        # The run was looked up by the TAG commit, never by HEAD.
+        self.assertEqual(self.gh_run_lookups, [self.TAG_COMMIT])
+        # The original run of the tagged commit was reported, not the decoy.
+        self.assertIn("#555", out)
+        self.assertNotIn("#999", out)
+        # The plan shows the tag commit, not HEAD.
+        self.assertIn(self.TAG_COMMIT, out)
 
-    def test_resume_cancelled_does_not_rerun(self):
-        self._make_publish_ready()
-        self.git_state["remote_tags"] = ["v1.0.1"]
-        self._stub_resume_run()
+    def test_resume_blocks_on_local_remote_tag_mismatch(self):
+        self._stub_release()
+        self.git_state["local_tag_commits"]["v1.0.1"] = "1" * 40
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("BLOCKED", out)
+        self.assertIn("disagree", out)
+        self.assertEqual(self._dispatch_calls(), [])
+
+    def test_resume_without_any_tag_reports_nothing_to_recover(self):
+        self._stub_release()
+        self.git_state["remote_tags"] = []
+        self.git_state["local_tags"] = []
+        self.git_state["remote_tag_commits"] = {}
+        self.git_state["local_tag_commits"] = {}
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertEqual(code, 0)
+        self.assertIn("no release to recover", out)
+        self.assertEqual(self._dispatch_calls(), [])
+
+    def test_resume_local_tag_only_was_never_pushed(self):
+        self._stub_release()
+        self.git_state["remote_tags"] = []
+        self.git_state["remote_tag_commits"] = {}
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("never pushed", out)
+        self.assertEqual(self._dispatch_calls(), [])
+
+    def test_resume_handles_annotated_tags(self):
+        # An annotated tag ref points at a tag object; the peeled ^{} ref
+        # points at the commit. Resolution must use the commit.
+        self._stub_release()
+        self.git_state["annotated_tags"] = {"v1.0.1"}
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh_run_lookups, [self.TAG_COMMIT])
+        self.assertEqual(len(self._dispatch_calls()), 1)
+
+    def test_resume_rejects_invalid_version(self):
+        code, _, err = self._run_cmd(self.publish.cmd_resume, "1.0.1-build-1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("not a valid", err)
+        self.assertEqual(self._dispatch_calls(), [])
+
+    # -- original workflow run -----------------------------------------------
+
+    def test_resume_selects_the_most_recent_of_multiple_runs(self):
+        self._stub_release()
+        self.gh_runs_by_commit[self.TAG_COMMIT].append(
+            {"databaseId": 777, "event": "push", "status": "completed",
+             "conclusion": "failure", "headSha": self.TAG_COMMIT,
+             "createdAt": "2026-12-20T12:00:00Z"})
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertEqual(code, 0)
+        self.assertIn("Found 2 release workflow runs", out)
+        self.assertIn("#777", out)
+
+    def test_resume_without_a_found_run_still_plans_recovery(self):
+        # The original run is diagnostic context; the recovery workflow
+        # re-validates everything from the tagged source itself.
+        self._stub_release()
+        self.gh_runs_by_commit = {}
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertEqual(code, 0)
+        self.assertIn("No release workflow run found", out)
+        self.assertEqual(len(self._dispatch_calls()), 1)
+
+    def test_resume_reports_historical_workflow_incompatibility(self):
+        self._stub_release()
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertEqual(code, 0)
+        self.assertIn("Historical workflow:", out)
+        self.assertIn("rerunning the original run is not sufficient", out)
+
+    # -- the recovery plan ----------------------------------------------------
+
+    def test_resume_plan_publishes_only_the_missing_version(self):
+        self._stub_release()
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertEqual(code, 0)
+        self.assertIn("WOULD PUBLISH", out)                       # ESP missing
+        self.assertIn("SKIP (already published)", out)             # PIO present
+        self.assertIn("preserve the existing GitHub Release", out)
+        self.assertIn("publish ESP Component Registry version 1.0.1", out)
+        self.assertNotIn("publish PlatformIO Registry version", out)
+
+    def test_resume_all_published_needs_no_recovery(self):
+        self._stub_release()
+        self.esp_versions = ["1.0.1"]
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertEqual(code, 0)
+        self.assertIn("No recovery is necessary", out)
+        self.assertEqual(self.confirm_calls, [])
+        self.assertEqual(self._dispatch_calls(), [])
+
+    def test_resume_creates_missing_github_release(self):
+        self._stub_release()
+        self.release_exists_result = (False, None)
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertEqual(code, 0)
+        self.assertIn("WOULD CREATE", out)
+        self.assertEqual(len(self._dispatch_calls()), 1)
+
+    # -- blocking conditions ---------------------------------------------------
+
+    def test_resume_blocked_on_unavailable_registry(self):
+        self._stub_release()
+        self.esp_ok = False
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("BLOCKED", out)
+        self.assertIn("could not be queried", out)
+        # A blocked recovery never confirms and never dispatches.
+        self.assertEqual(self.confirm_calls, [])
+        self.assertEqual(self._dispatch_calls(), [])
+
+    def test_resume_blocked_on_development_marker_in_tagged_tree(self):
+        self._stub_release()
+        self.git_state["tag_marker"] = True
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("BLOCKED", out)
+        self.assertIn(".development marker", out)
+        self.assertEqual(self._dispatch_calls(), [])
+
+    def test_resume_blocked_on_version_mismatch_in_tagged_tree(self):
+        self._stub_release()
+        self.git_state["tag_tree"]["%s:library.properties" % self.TAG_COMMIT] = \
+            "name=parserDSMR\nversion=0.9.0\n"
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("BLOCKED", out)
+        self.assertEqual(self._dispatch_calls(), [])
+
+    def test_resume_blocked_when_release_status_unverifiable(self):
+        self._stub_release()
+        self.release_exists_result = (None, None)
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("BLOCKED", out)
+        self.assertEqual(self._dispatch_calls(), [])
+
+    # -- confirmation and dispatch ----------------------------------------------
+
+    def test_resume_requires_exact_confirmation_and_dispatches(self):
+        self._stub_release()
+        self.resume_confirm = True
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.confirm_calls, [("resume", "1.0.1")])
+        self.assertEqual(self.dispatch_calls, ["1.0.1"])
+        # The workflow URL is displayed for the owner.
+        self.assertIn("https://github.com/mrWheel/parserDSMR/actions/runs/987654", out)
+
+    def test_dispatch_uses_the_recovery_workflow_command(self):
+        # The real gh_dispatch_recovery() builds the dispatch command; verify
+        # its exact form against a stubbed run_command.
+        fresh = load_publish()
+        calls = []
+
+        def fake_run(command, cwd=None, env=None):
+            calls.append(list(command))
+            if command[:3] == ["gh", "workflow", "run"]:
+                return 0, ""
+            if command[:3] == ["gh", "run", "list"]:
+                return 0, "987654\n"
+            return 0, ""
+
+        with mock.patch.object(fresh, "run_command", fake_run), \
+                mock.patch.object(fresh, "gh_available", lambda: True), \
+                mock.patch("time.sleep"):
+            ok, result = fresh.gh_dispatch_recovery("1.0.1")
+        self.assertTrue(ok)
+        self.assertEqual(result, 987654)
+        self.assertIn(
+            ["gh", "workflow", "run", "recover-release.yml", "--ref", "main",
+             "-f", "version=1.0.1"], calls)
+
+    def test_resume_cancelled_does_not_dispatch(self):
+        self._stub_release()
         self.resume_confirm = False
         code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
         self.assertEqual(code, 0)
         self.assertIn("cancelled", out.lower())
-        self.assertFalse(any("rerun" in " ".join(c) for c in self.run_calls))
+        self.assertEqual(self._dispatch_calls(), [])
 
-    def test_resume_without_remote_tag_reports_nothing_to_recover(self):
-        self._make_publish_ready()
-        self.git_state["remote_tags"] = []   # tag never pushed
-        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1")
-        self.assertEqual(code, 0)
-        self.assertIn("Nothing was pushed", out)
-
-    def test_resume_stops_when_no_run_matches_commit(self):
-        self._make_publish_ready()
-        self.git_state["remote_tags"] = ["v1.0.1"]
-        self.canned["gh run list"] = (0, "999 push completed:success deadbee\n")  # different sha
+    def test_resume_requires_the_recovery_workflow_on_main(self):
+        self._stub_release()
+        self.recovery_workflow = ("FAIL", "recover-release.yml not found on main")
+        self.resume_confirm = True
         code, out, err = self._run_cmd(self.publish.cmd_resume, "1.0.1")
         self.assertNotEqual(code, 0)
-        self.assertIn("Manual investigation", out + err)
+        self.assertIn("recovery workflow is not available", err)
+        self.assertEqual(self._dispatch_calls(), [])
+
+    def test_resume_reports_dispatch_failure(self):
+        self._stub_release()
+        self.dispatch_result = (False, "gh workflow run failed")
+        self.resume_confirm = True
+        code, out, err = self._run_cmd(self.publish.cmd_resume, "1.0.1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("could not dispatch", err)
+
+    # -- dry run ------------------------------------------------------------------
+
+    def test_resume_dry_run_is_read_only(self):
+        self._stub_release()
+        before = self._snapshot()
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1", dry_run=True)
+        self.assertEqual(code, 0)
+        self.assertIn("dry run", out.lower())
+        self.assertIn("WOULD PUBLISH", out)
+        self.assertIn("SKIP (already published)", out)
+        # Nothing was confirmed, dispatched or changed.
+        self.assertEqual(self.confirm_calls, [])
+        self.assertEqual(self._dispatch_calls(), [])
+        self.assertEqual(before, self._snapshot())
+
+    def test_resume_dry_run_shows_blocked_conditions(self):
+        self._stub_release()
+        self.esp_ok = False
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1", dry_run=True)
+        self.assertEqual(code, 0)   # the inspection itself succeeded
+        self.assertIn("BLOCKED", out)
+        self.assertEqual(self._dispatch_calls(), [])
+
+    def test_resume_dry_run_all_published(self):
+        self._stub_release()
+        self.esp_versions = ["1.0.1"]
+        code, out, _ = self._run_cmd(self.publish.cmd_resume, "1.0.1", dry_run=True)
+        self.assertEqual(code, 0)
+        self.assertIn("No recovery is necessary", out)
+        self.assertEqual(self._dispatch_calls(), [])
+
+
+class TestResumeConfirmation(PublishTestBase):
+    """The real confirm_resume prompt (the harness stubs it for the other
+    tests; here a freshly loaded module is used)."""
+
+    def test_exact_confirmation_required(self):
+        fresh = load_publish()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            with mock.patch("builtins.input", return_value="RESUME 1.0.1"):
+                self.assertTrue(fresh.confirm_resume("1.0.1"))
+        self.assertIn("RESUME 1.0.1", out.getvalue())
+
+    def test_wrong_or_empty_confirmation_rejected(self):
+        fresh = load_publish()
+        for answer in ["", "resume 1.0.1", "RESUME", "1.0.1", "RESUME 1.0.2",
+                       "PUBLISH 1.0.1"]:
+            with mock.patch("builtins.input", return_value=answer):
+                self.assertFalse(fresh.confirm_resume("1.0.1"), answer)
+
+
+# ===========================================================================
+# 19. Arduino Library Manager index detection
+# ===========================================================================
+
+class TestArduinoDetection(PublishTestBase):
+    """The real arduino_indexed_versions() against the stubbed arduino-cli
+    index and the authoritative HTTP index."""
+
+    def test_parses_the_cli_versions_line(self):
+        self.arduino_cli_output = ('Name: "parserDSMR"\n'
+                                   '  Author: Willem Aandewiel\n'
+                                   '  Versions: [1.0.1]\n')
+        status, versions, reason = self.publish.arduino_indexed_versions()
+        self.assertEqual(status, "PASS")
+        self.assertEqual(versions, ["1.0.1"])
+        self.assertEqual(reason, "")
+
+    def test_local_absence_cross_checked_with_authoritative_index(self):
+        # The local cache is stale: the local index shows nothing, but the
+        # authoritative index has the version. A stale local cache must never
+        # be reported as a real absence.
+        self.arduino_cli_output = "No libraries matching parserDSMR\n"
+        self.arduino_index_libraries = [{"name": "parserDSMR", "version": "1.0.1"}]
+        status, versions, reason = self.publish.arduino_indexed_versions()
+        self.assertEqual(status, "PASS")
+        self.assertEqual(versions, ["1.0.1"])
+        self.assertIn("stale", reason)
+
+    def test_confirmed_absent_when_both_sources_agree(self):
+        self.arduino_cli_output = "No libraries matching parserDSMR\n"
+        self.arduino_index_libraries = []
+        status, versions, _ = self.publish.arduino_indexed_versions()
+        self.assertEqual(status, "PASS")
+        self.assertEqual(versions, [])
+
+    def test_cli_missing_uses_the_authoritative_index(self):
+        self.tools_missing.add("arduino-cli")
+        self.arduino_index_libraries = [{"name": "parserDSMR", "version": "1.0.1"}]
+        status, versions, _ = self.publish.arduino_indexed_versions()
+        self.assertEqual(status, "PASS")
+        self.assertEqual(versions, ["1.0.1"])
+
+    def test_unavailable_when_no_source_can_be_queried(self):
+        self.tools_missing.add("arduino-cli")
+        self.arduino_index_ok = False
+        status, versions, reason = self.publish.arduino_indexed_versions()
+        self.assertEqual(status, "UNAVAILABLE")
+        self.assertIsNone(versions)
+        self.assertTrue(reason)
+
+    def test_local_absence_unconfirmed_when_index_unreachable(self):
+        # The local index shows nothing but the authoritative index cannot be
+        # reached: never report a confirmed absence on a single source.
+        self.arduino_cli_output = "No libraries matching parserDSMR\n"
+        self.arduino_index_ok = False
+        status, _, reason = self.publish.arduino_indexed_versions()
+        self.assertEqual(status, "UNAVAILABLE")
+        self.assertIn("unreachable", reason)
+
+    def test_unexpected_cli_output_falls_back_to_index(self):
+        self.arduino_cli_output = "some unexpected error output\n"
+        self.arduino_index_ok = False
+        status, _, _ = self.publish.arduino_indexed_versions()
+        self.assertEqual(status, "UNAVAILABLE")
+
+    def test_channel_state_uses_indexed_versions(self):
+        self.arduino_cli_output = 'Name: "parserDSMR"\n  Versions: [1.0.1, 1.0.0]\n'
+        state = self.publish.channel_publication_state("1.0.1")
+        self.assertEqual(state["arduino"], "PUBLISHED")
+        self.arduino_cli_output = 'Name: "parserDSMR"\n  Versions: [1.0.0]\n'
+        state = self.publish.channel_publication_state("1.0.1")
+        self.assertEqual(state["arduino"], "NOT_PUBLISHED")
+
+
+# ===========================================================================
+# 20. Status report
+# ===========================================================================
+
+class TestStatusReport(PublishTestBase):
+    """The read-only --status report."""
+
+    def _status(self):
+        _, out, _ = self._run_cmd(self.publish.cmd_status)
+        return out
+
+    def test_status_reports_partial_publication_and_next_command(self):
+        self._make_publish_ready()
+        self.git_state["remote_tags"] = ["v1.0.1"]
+        self.git_state["remote_tag_commits"] = {"v1.0.1": "c29a3fef"}
+        self.esp_versions = ["1.0.0"]          # ESP missing 1.0.1
+        self.pio_latest = "1.0.1"              # PIO has it
+        out = self._status()
+        self.assertIn("Partially published:      yes", out)
+        self.assertIn("Recovery required:         yes", out)
+        self.assertIn("python3 scripts/publish.py --resume 1.0.1 --dry-run", out)
+
+    def test_status_reports_fully_published(self):
+        self._make_publish_ready()
+        self.git_state["remote_tags"] = ["v1.0.1"]
+        self.git_state["remote_tag_commits"] = {"v1.0.1": "c29a3fef"}
+        self.esp_versions = ["1.0.1"]
+        self.pio_latest = "1.0.1"
+        self.arduino_cli_output = 'Name: "parserDSMR"\n  Versions: [1.0.1]\n'
+        self.release_exists_result = (True, "https://example.invalid/r")
+        out = self._status()
+        self.assertIn("Recovery required:         no", out)
+
+    def test_status_reports_unpushed_tag(self):
+        self._make_publish_ready()
+        out = self._status()
+        self.assertIn("nothing to recover", out)
+        self.assertIn("--publish --dry-run", out)
+
+    def test_status_reports_blocked_recovery(self):
+        self._make_publish_ready()
+        self.git_state["remote_tags"] = ["v1.0.1"]
+        self.git_state["remote_tag_commits"] = {"v1.0.1": "c29a3fef"}
+        self.esp_ok = False
+        self.pio_latest = "1.0.0"
+        out = self._status()
+        self.assertIn("BLOCKED", out)
+
+    def test_status_reports_marker_and_prog_build(self):
+        self._make_publish_ready()
+        self.publish.DEVELOPMENT_MARKER.write_text("")
+        parser_c = self.fix / "components/parserDSMR/src/dsmr_parser.c"
+        parser_c.write_text(
+            parser_c.read_text().replace("PROG_BUILD = 0", "PROG_BUILD = 7"),
+            encoding="utf-8")
+        out = self._status()
+        self.assertIn("present (development state)", out)
+        self.assertIn("PROG_BUILD:            7", out)
+
+    def test_status_is_read_only(self):
+        self._make_publish_ready()
+        before = self._snapshot()
+        self._status()
+        self.assertEqual(before, self._snapshot())
+
+
+# ===========================================================================
+# 21. Workflow definitions (static safety properties)
+# ===========================================================================
+
+class TestWorkflowDefinitions(PublishTestBase):
+    """Static checks on the real .github/workflows files (read-only).
+
+    These verify the structural properties the recovery design depends on.
+    """
+
+    WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+
+    def _read(self, name):
+        return (self.WORKFLOWS / name).read_text(encoding="utf-8")
+
+    def test_recovery_workflow_is_dispatch_only(self):
+        text = self._read("recover-release.yml")
+        self.assertIn("workflow_dispatch:", text)
+        self.assertNotIn("pull_request", text)
+        # No automatic trigger of any kind.
+        self.assertNotIn("  push:", text)
+        self.assertNotIn("schedule:", text)
+
+    def test_recovery_workflow_validates_its_input(self):
+        text = self._read("recover-release.yml")
+        # Independent input validation (strict X.Y.Z).
+        self.assertIn(
+            "grep -Eq '^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'", text)
+        # Annotated tags are peeled to the commit.
+        self.assertIn("git/tags/", text)
+        # The historical source is packaged, never the current main.
+        self.assertIn("source_ref", text)
+
+    def test_recovery_workflow_shares_the_pipeline_and_never_cleans_up(self):
+        text = self._read("recover-release.yml")
+        self.assertIn("uses: ./.github/workflows/publish-pipeline.yml", text)
+        self.assertIn("cleanup_builds: false", text)
+
+    def test_release_and_recovery_share_one_concurrency_group(self):
+        release = self._read("release.yml")
+        recover = self._read("recover-release.yml")
+        # release.yml: parserdsr-release-${{ github.ref }} (= refs/tags/vX.Y.Z)
+        self.assertIn("group: parserdsr-release-${{ github.ref }}", release)
+        # recover-release.yml builds the same group string for the same tag.
+        self.assertIn(
+            "group: parserdsr-release-refs/tags/v${{ github.event.inputs.version }}",
+            recover)
+
+    def test_publish_jobs_run_in_the_production_environment(self):
+        text = self._read("publish-pipeline.yml")
+        self.assertGreaterEqual(text.count("environment: production"), 2)
+
+    def test_pipeline_packages_the_requested_source_ref(self):
+        text = self._read("publish-pipeline.yml")
+        self.assertIn("ref: ${{ inputs.source_ref }}", text)
+        # The current main HEAD is never packaged: no plain github.sha checkout.
+        self.assertNotIn("ref: ${{ github.sha }}", text)
+
+    def test_github_release_job_is_idempotent(self):
+        text = self._read("publish-pipeline.yml")
+        view = text.find("gh release view")
+        create = text.find("gh release create")
+        self.assertNotEqual(view, -1)
+        self.assertNotEqual(create, -1)
+        # An existing release is verified (and preserved) before any create.
+        self.assertLess(view, create)
+
+    def test_classification_patterns_match_build_release_py(self):
+        pipeline = self._read("publish-pipeline.yml")
+        build_release = (REPO_ROOT / "scripts" / "build_release.py").read_text(
+            encoding="utf-8")
+        official = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+        build_tag = official + r"-build-(0|[1-9][0-9]*)"
+        self.assertIn(official, pipeline)
+        self.assertIn(build_tag, pipeline)
+        self.assertIn(official, build_release)
+        self.assertIn(build_tag, build_release)
+
+    def test_no_outdated_action_versions_remain(self):
+        for name in ["ci.yml", "release.yml", "build-release.yml",
+                     "publish-pipeline.yml", "recover-release.yml"]:
+            text = self._read(name)
+            self.assertNotIn("checkout@v4", text, name)
+            self.assertNotIn("setup-python@v5", text, name)
+            self.assertNotIn("arduino-lint-action@v1", text, name)
+
+    def test_release_workflow_calls_the_shared_pipeline(self):
+        text = self._read("release.yml")
+        self.assertIn("uses: ./.github/workflows/publish-pipeline.yml", text)
+        self.assertIn("cleanup_builds: true", text)
 
 
 if __name__ == "__main__":

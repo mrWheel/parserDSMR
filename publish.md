@@ -1,5 +1,5 @@
 <!--
- fileVersion: [1] 20-12-2026 - 15:31
+ fileVersion: [3] 21-12-2026 - 10:41
 
  publish.md - the authoritative publishing guide for parserDSMR
  Copyright (C) 2026  Willem Aandewiel (mrWheel)
@@ -40,8 +40,10 @@ partially failed publication is recovered safely.
 
 The guiding principle is: **normal development never publishes.** Commits,
 pushes, pull requests, merges, and even changing `PROG_VERSION` never trigger
-a publication. Publication always requires an explicit, deliberate action by
-the repository owner.
+a registry publication. Publication always requires an explicit, deliberate
+action by the repository owner. The one thing a merge does create is a GitHub
+development build pre-release when a `PROG_BUILD` increment reaches `main`
+(section 8) — a GitHub-only artefact that never reaches any package registry.
 
 ## 2. Supported distribution channels
 
@@ -55,6 +57,11 @@ the repository owner.
 PlatformIO Registry, and never creates the GitHub Release. The only
 irreversible action it can perform is creating and pushing an explicitly
 authorized release tag — and that tag is what triggers `release.yml`.
+
+Development build releases (section 8) are a separate, GitHub-only category:
+`build-release.yml` creates them from `PROG_BUILD` increments, and the
+`.development` marker file keeps them out of the Arduino Library Registry.
+They are never published to the three channels above.
 
 ## 3. Repository architecture
 
@@ -73,13 +80,16 @@ parserDSMR/
 ├── examples/                  Arduino examples + ESP-IDF development wrappers
 ├── scripts/
 │   ├── publish.py             this workflow's orchestrator
+│   ├── build_release.py       development build releases (PROG_BUILD increments)
 │   ├── generate-src.sh        regenerates src/ from the component
 │   ├── package-platformio.sh  stages + packs the PlatformIO package
 │   └── run-pio-tests.sh       PlatformIO build matrix + adapter + staged example
 ├── test/                      host tests, fixtures, PlatformIO test sources
 ├── .github/workflows/
 │   ├── ci.yml                 continuous integration (never publishes)
-│   └── release.yml            the release pipeline (the sole publisher)
+│   ├── release.yml            the release pipeline (the sole publisher)
+│   └── build-release.yml      GitHub-only development build releases
+├── .development               empty marker file; present during development
 ├── testResults.md             test approach + latest recorded results
 └── publish.md                 this document
 ```
@@ -154,8 +164,9 @@ Merge into main
 No publication
 ```
 
-Merging into `main` runs CI but does **not** publish. Changing `PROG_VERSION`
-by hand does **not** publish (section 17).
+Merging into `main` runs CI but does **not** publish to a registry. Changing
+`PROG_VERSION` by hand does **not** publish (section 17); a `PROG_BUILD`
+increment that reaches `main` does create a GitHub build pre-release (section 8).
 
 ## 7. Semantic versioning
 
@@ -166,15 +177,17 @@ The official version is semantic `X.Y.Z` (for example `1.0.2`):
 - `Z` patch — backward-compatible bug fixes.
 
 The version is stored as `PROG_VERSION = "v1.0.2"` in `dsmr_parser.c` (with a
-leading `v`) and mirrored, without the `v`, in every distribution manifest. A
-release tag is exactly `vX.Y.Z`. Only strict `vX.Y.Z` tags are accepted by the
-release pipeline; development or malformed tags (for example `V0.1.0`, `v1.0`,
-`v1.0.2-rc1`) are rejected.
+leading `v`) and mirrored, without the `v`, in every distribution manifest. An
+official release tag is exactly `vX.Y.Z`. Only strict `vX.Y.Z` tags enter the
+official publication pipeline; malformed tags (for example `V0.1.0`, `v1.0`,
+`v1.0.2-rc1`) are rejected. Development build tags have the separate form
+`vX.Y.Z-build-N` (section 8): `release.yml` recognises them and skips official
+publication for them, and `build-release.yml` owns them.
 
 `PROG_VERSION` is the single source of truth. Every other version field is
 synchronized from it by `publish.py` (section 18).
 
-## 8. Development build identification
+## 8. Development build identification and GitHub build releases
 
 Alongside the official release version there is a separate **development build
 identifier**:
@@ -187,9 +200,8 @@ static const uint32_t PROG_BUILD = 0;          // development build identifier
 `PROG_BUILD` exists only to tell apart development builds that share the same
 official release version. It:
 
-- is **not** interpreted as a release version;
-- changing it never triggers a publication;
-- changing it never requires a change to any distribution manifest;
+- is **not** interpreted as a release version and never appears in a
+  distribution manifest;
 - is exposed through the public accessor `dsmrParserBuildNumber()`;
 - stays consistent across the generated sources, because it lives in
   `dsmr_parser.c` and is copied into `src/` by `generate-src.sh`;
@@ -198,6 +210,93 @@ official release version. It:
 
 Use it to record which development snapshot produced a log or a bug report.
 Do not use it as a replacement for the release version.
+
+### Build releases on main
+
+When a `PROG_BUILD` increment reaches `main` — any push or merge that raises
+the value in `components/parserDSMR/src/dsmr_parser.c` — the **Build release**
+workflow (`.github/workflows/build-release.yml`, implemented by
+`scripts/build_release.py`) creates one GitHub development build release per
+increment:
+
+| Field | Value | Example |
+|---|---|---|
+| Git tag | `vX.Y.Z-build-N` | `v1.0.1-build-1` |
+| Release title | `vX.Y.Z - Build N` | `v1.0.1 - Build 1` |
+| Release type | GitHub pre-release | never replaces the latest official release |
+
+`N` is the new `PROG_BUILD` value, so `PROG_VERSION` + `PROG_BUILD` uniquely
+identify the development build. Commits that do not change `PROG_BUILD`
+create nothing, and a change of `PROG_VERSION` is never a build release
+(version bumps belong to the official publication flow). The workflow is
+idempotent: an existing build tag or release is never overwritten or moved,
+only reported and skipped, so reruns are safe.
+
+### Arduino Library Registry protection
+
+The Arduino Library Manager indexes Git tags independently of the GitHub
+workflows, so skipping `release.yml` is not enough to keep development builds
+out of the Library Registry. These safeguards are enforced:
+
+- An empty `.development` marker file is kept in the repository root during
+  normal development and is committed.
+- Every development build tag must point at a commit that contains this file.
+  `build_release.py` verifies this on the tagged commit and aborts (no tag,
+  no release) when it is missing.
+- Incrementing `PROG_BUILD` never modifies the version field in
+  `library.properties` or any other official package version metadata.
+  `build_release.py` verifies at the build commit that `library.properties`,
+  `library.json`, `idf_component.yml` and the example manifests all still
+  match `PROG_VERSION`, and aborts on any drift.
+- Version preparation (`publish.py --prepare` / `--version` with a new
+  version) removes the `.development` file, so the official release tag is
+  created on a commit without it; `--publish` refuses to tag while the marker
+  is present and restores it after the tag push.
+
+The marker is a documented Arduino mechanism (rule LS006): a library root
+that contains `.development` is refused by the Arduino Library Manager index,
+which is exactly what keeps development build tags out of it. Because
+`arduino-lint` treats LS006 as an error, the CI lint step and `publish.py`
+lint the library in full Library Manager update mode only on commits
+**without** the marker (official state, e.g. the release preparation commit
+and its merge); on commits **with** the marker (development state) the
+Library Manager acceptance rules are relaxed
+(`arduino-lint --library-manager false --compliance specification`) while
+every other rule stays enforced.
+
+### ESP-IDF and PlatformIO Registry protection
+
+Development build tags never trigger publication to either registry:
+
+- Only strict `vX.Y.Z` tags enter the official publication workflow.
+  `release.yml` classifies every pushed tag with
+  `scripts/build_release.py --classify`; development build tags are reported
+  and every publication job is skipped, so a build tag never produces a
+  failed official run and never reaches the ESP Component Registry or the
+  PlatformIO Registry.
+- Malformed tags — anything that is neither `vX.Y.Z` nor `vX.Y.Z-build-N` —
+  are still rejected.
+- Tags created by `build-release.yml` use the workflow's `GITHUB_TOKEN`,
+  which does not re-trigger `release.yml` at all; the classification above is
+  the second, independent line of defence.
+
+### Cleanup of previous development builds
+
+Cleanup happens only after a new official publication has completed
+successfully:
+
+- Version preparation resets `PROG_BUILD` to `0`, so the new official version
+  starts a fresh build series.
+- The new official release is created without a build suffix (the existing
+  `release.yml` flow).
+- After the official GitHub Release exists, the `cleanup-build-releases` job
+  of `release.yml` deletes the development build releases **and** their Git
+  tags whose base version is older than the new official version. Official
+  releases and official tags are never deleted, and build releases of the new
+  version are kept.
+- If the official publication fails or remains incomplete, the cleanup job
+  does not run and the existing development build releases and tags are
+  preserved. The cleanup is idempotent and safe to rerun.
 
 ## 9. Required tools and dependencies
 
@@ -228,9 +327,10 @@ The repository owner must be able to:
   `contents: write`).
 
 The `GITHUB_TOKEN` used by `release.yml` needs `contents: read` for checkout
-and `contents: write` for the GitHub Release job. The validation job needs
-`checks: read` and `actions: read` to verify the CI results of the tagged
-commit.
+and `contents: write` for the GitHub Release and cleanup jobs. The validation
+job needs `checks: read` and `actions: read` to verify the CI results of the
+tagged commit. `build-release.yml` needs `contents: write` to create
+development build tags and releases with the built-in `GITHUB_TOKEN`.
 
 ## 11. Required GitHub Secrets
 
@@ -307,8 +407,8 @@ recommended order.
 | `--version X.Y.Z` | Sync fields to a version | version files | no | no | no | no |
 | `--test` | Full test suite | `testResults.md` | yes | no | no | no |
 | `--package` | Build + validate packages | `dist/` (ignored) | no | yes | no | no |
-| `--prepare X.Y.Z` | Full preparation | version files, `testResults.md`, `dist/` | yes | yes | no | no |
-| `--publish` | Authorize + push the tag | the tag only | no | validate only | push tag | **yes** |
+| `--prepare X.Y.Z` | Full preparation | version files, `testResults.md`, `dist/`; removes `.development`, resets `PROG_BUILD` | yes | yes | no | no |
+| `--publish` | Authorize + push the tag | the tag, then the `.development` restore | no | validate only | push tag + main | **yes** |
 | `--publish --dry-run` | Preflight, no side effects | no | no | validate only | read | no |
 | `--resume X.Y.Z` | Recover a failed release | nothing | no | no | re-run failed jobs | recovery |
 
@@ -534,11 +634,15 @@ these checks or the confirmation.
 
 After confirmation, `publish.py`:
 
-1. creates the release tag for the verified commit;
-2. pushes only that specific tag;
-3. lets GitHub Actions perform the actual publication;
-4. displays the GitHub Actions URL;
-5. displays monitoring instructions.
+1. re-verifies that the `.development` marker is absent (version preparation
+   removed it; the official tag must never point at a commit containing it);
+2. creates the release tag for the verified commit;
+3. pushes that specific tag;
+4. restores the empty `.development` marker and pushes `main`, returning the
+   repository to its normal development state — a failed restore is reported
+   loudly but does not stop the publication, which is already under way;
+5. lets GitHub Actions perform the actual publication;
+6. displays the GitHub Actions URL and the monitoring instructions.
 
 ### Publication prerequisites checked by `--publish`
 
@@ -547,6 +651,7 @@ After confirmation, `publish.py`:
 - Local `main` matches remote `main`.
 - All version fields are synchronized.
 - Generated sources are consistent.
+- The `.development` marker is absent (version preparation removed it).
 - The version is a valid semantic version.
 - The release tag does not exist locally or remotely.
 - The version has not already been published.
@@ -564,9 +669,16 @@ not rewrite `testResults.md`, so the working tree stays clean.
 ## 28. Creating and pushing release tags
 
 `publish.py --publish` creates the tag `vX.Y.Z` for the verified commit and
-pushes **only that tag**. It never force-pushes, never modifies or deletes an
-existing tag, and never creates a different commit under an existing tag. The
-pushed tag triggers `release.yml`, which is the sole publisher.
+pushes that tag, then pushes the `.development` marker restore commit to
+`main`. It never force-pushes, never modifies or deletes an existing tag, and
+never creates a different commit under an existing tag. The pushed tag
+triggers `release.yml`, which is the sole publisher to the package registries.
+
+Development build tags (`vX.Y.Z-build-N`) are created exclusively by
+`build-release.yml` from `PROG_BUILD` increments (section 8). `release.yml`
+recognises them and skips official publication for them, and — after a
+successful official publication — deletes the build releases and tags of
+older versions.
 
 ## 29. Monitoring GitHub Actions
 
@@ -613,6 +725,10 @@ arduino-cli lib search parserDSMR
 
 Because indexing happens independently of the publish jobs, it can complete
 before or after them. Report and verify it separately.
+
+As an additional safeguard, development build tags only ever exist on commits
+that carry the empty `.development` marker file, and official tags never do
+(section 8). This keeps development builds out of the Arduino Library Registry.
 
 ## 32. PlatformIO publication
 

@@ -5,9 +5,18 @@
 # Registry and that creates the GitHub Release. The Arduino Library Manager is
 # not a publish step: it indexes the pushed tag automatically (about an hour).
 #
+# Development build tags (vX.Y.Z-build-N, created by the Build release workflow
+# on PROG_BUILD increments) are a separate, recognised category: this workflow
+# classifies them and skips official publication for them, so a build tag can
+# never enter the registry publication pipeline and never produces a failed
+# official run. After a successful official publication, the cleanup job
+# deletes the development build releases and tags of older versions.
+#
 # Safety properties:
-#   - The tag is validated strictly (vX.Y.Z only; development/malformed tags are
-#     rejected) and must match every version field in the repository.
+#   - The tag is classified: strict vX.Y.Z tags are official releases and must
+#     match every version field in the repository; vX.Y.Z-build-N tags are
+#     development builds and skip official publication entirely; malformed
+#     tags are rejected.
 #   - The exact tagged commit is checked out (github.sha); an unrelated or newer
 #     revision of main is never published.
 #   - Before publishing, the workflow verifies version consistency, generated
@@ -54,15 +63,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - name: Strict release tag validation
+      - name: Classify release tag
+        id: classify
         run: |
-          tag="$RELEASE_TAG"
-          if ! printf '%s' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
-            echo "::error::Tag '$tag' is not a valid release tag. Expected vX.Y.Z (for example v1.0.2). Development or malformed tags are not accepted."
-            exit 1
-          fi
-          echo "Release tag '$tag' (version ${tag#v}) is valid."
+          classification=$(python3 scripts/build_release.py --classify "$RELEASE_TAG" 2>/dev/null || echo invalid)
+          echo "classification=$classification" >> "$GITHUB_OUTPUT"
+          case "$classification" in
+            official)
+              echo "Release tag '$RELEASE_TAG' (version ${RELEASE_TAG#v}) is a valid official release tag."
+              ;;
+            development-build)
+              echo "::notice::Tag '$RELEASE_TAG' is a development build tag. Official publication to the ESP Component Registry and the PlatformIO Registry and the official GitHub Release are skipped; development build tags are GitHub-only and owned by the Build release workflow."
+              ;;
+            *)
+              echo "::error::Tag '$RELEASE_TAG' is not a valid release tag. Expected a strict official tag vX.Y.Z (for example v1.0.2) or a development build tag vX.Y.Z-build-N. Malformed tags are not accepted."
+              exit 1
+              ;;
+          esac
       - name: Tag matches all version fields
+        if: steps.classify.outputs.classification == 'official'
         run: |
           version="${RELEASE_TAG#v}"
           prog=$(grep -Eo 'PROG_VERSION = "v[0-9.]+"' components/parserDSMR/src/dsmr_parser.c | grep -Eo '[0-9][0-9.]*')
@@ -75,6 +94,7 @@ jobs:
             exit 1
           fi
       - name: Generated sources are consistent
+        if: steps.classify.outputs.classification == 'official'
         run: |
           ./scripts/generate-src.sh >/dev/null
           if ! git diff --exit-code -- src/; then
@@ -82,6 +102,7 @@ jobs:
             exit 1
           fi
       - name: Required CI checks passed for the exact commit
+        if: steps.classify.outputs.classification == 'official'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -112,12 +133,14 @@ jobs:
           fi
           echo "All required CI checks passed for commit $sha."
       - name: Re-run host tests
+        if: steps.classify.outputs.classification == 'official'
         working-directory: test/host
         run: make run
 
   publish-espidf:
     name: Publish ESP-IDF component
     needs: validate
+    if: needs.validate.outputs.classification == 'official'
     runs-on: ubuntu-latest
     container: espressif/idf:v6.0.2
     environment: production
@@ -187,6 +210,7 @@ jobs:
   publish-platformio:
     name: Publish PlatformIO package
     needs: validate
+    if: needs.validate.outputs.classification == 'official'
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -264,7 +288,7 @@ jobs:
   github-release:
     name: GitHub Release
     needs: [publish-espidf, publish-platformio]
-    if: success()
+    if: needs.validate.outputs.classification == 'official'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -279,9 +303,25 @@ jobs:
           gh release create "$RELEASE_TAG" --title "parserDSMR ${RELEASE_TAG#v}" --generate-notes
           echo "GitHub Release $RELEASE_TAG created."
 
+  cleanup-build-releases:
+    name: Clean up previous build releases
+    needs: [github-release]
+    if: needs.github-release.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Delete development build releases of older versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/build_release.py --cleanup "${RELEASE_TAG#v}"
+
   report:
     name: Publication report
-    needs: [validate, publish-espidf, publish-platformio, github-release]
+    needs: [validate, publish-espidf, publish-platformio, github-release, cleanup-build-releases]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -295,6 +335,7 @@ jobs:
             echo "| ESP Component Registry | ${{ needs.publish-espidf.result }} |"
             echo "| PlatformIO Registry | ${{ needs.publish-platformio.result }} |"
             echo "| GitHub Release | ${{ needs.github-release.result }} |"
+            echo "| Previous build releases cleaned up | ${{ needs.cleanup-build-releases.result }} |"
             echo "| Arduino Library Manager | indexed externally from the tag (about 1 hour) |"
             echo ""
             echo "A workflow result of \`success\` means the upload was **accepted**; the package may still take a moment to become publicly available. Verify each channel separately (see publish.md). Arduino indexing is controlled by an external service and is reported separately."

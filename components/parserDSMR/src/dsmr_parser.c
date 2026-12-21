@@ -17,7 +17,7 @@
 //-- ==========================================================================
 //-- parserDSMR - DSMR/P1 telegram parser
 //-- File: src/dsmr_parser.c - public API, framing glue and event dispatch
-//-- Date: 2026-12-20 · Build: 12
+//-- Date: 2026-12-21 · Build: 13
 //--
 //-- The parser owns no memory of its own. The workspace is carved into the
 //-- telegram buffer, the field array, and the deep copies of the M-Bus
@@ -47,10 +47,14 @@ static const char *PROG_VERSION = "v1.0.1";
 //-- Development build identifier. This is independent of the official release
 //-- version above and of the per-file Date/Build header counter: it exists only
 //-- to tell apart development builds that share the same release version. It
-//-- never appears in a distribution manifest, is never interpreted as a release
-//-- version, and changing it never triggers a publication. Increment it by hand
-//-- during development; callers read it through dsmrParserBuildNumber().
-//-- See publish.md (Development build identification).
+//-- never appears in a distribution manifest and is never interpreted as a
+//-- release version. Increment it by hand during development; callers read it
+//-- through dsmrParserBuildNumber(). When an increment reaches main, the Build
+//-- release workflow (.github/workflows/build-release.yml) creates one GitHub
+//-- pre-release per increment: tag vX.Y.Z-build-N, titled "vX.Y.Z - Build N".
+//-- Build releases never reach the ESP Component Registry, the PlatformIO
+//-- Registry or the Arduino Library Registry; version preparation resets this
+//-- counter to 0. See publish.md (Development build identification).
 static const uint32_t PROG_BUILD = 0;
 
 //-- --------------------------------------------------------------------------

@@ -1,0 +1,58 @@
+# parserDSMR - development build release pipeline
+#
+# Runs on every push to main. When PROG_BUILD in
+# components/parserDSMR/src/dsmr_parser.c was explicitly incremented by the
+# push, scripts/build_release.py creates one GitHub development build release
+# per increment:
+#
+#   - Git tag:       vX.Y.Z-build-N   (N = the new PROG_BUILD value)
+#   - Release title: vX.Y.Z - Build N
+#   - The release is a GitHub pre-release; it never replaces the latest
+#     official stable release.
+#
+# Safety properties:
+#   - Normal commits that do not change PROG_BUILD create nothing. A change
+#     of PROG_VERSION is never a build release: version bumps belong to the
+#     official publication flow (release.yml).
+#   - Arduino Library Registry protection: the tagged commit must contain the
+#     empty .development marker file, and the official package version
+#     metadata (library.properties, library.json, the component manifest and
+#     the example manifests) must still match PROG_VERSION. Any violation
+#     aborts before a tag or release is created.
+#   - An existing build tag or release is never overwritten or moved; it is
+#     reported and skipped, so the workflow is idempotent and safe to rerun.
+#   - Build releases are GitHub-only: they are never published to the ESP
+#     Component Registry or the PlatformIO Registry. release.yml classifies
+#     build tags and skips official publication for them. Tags created here
+#     with the built-in GITHUB_TOKEN do not re-trigger release.yml anyway.
+name: Build release
+
+on:
+  push:
+    branches:
+      - main
+
+# Prevent concurrent build-release runs on the same ref.
+concurrency:
+  group: parserdsr-build-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Development build release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: the comparison reads dsmr_parser.c at the commit
+          # before the push as well.
+          fetch-depth: 0
+      - name: Create the build release when PROG_BUILD was incremented
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_BEFORE: ${{ github.event.before }}
+          BUILD_AFTER: ${{ github.sha }}
+        run: python3 scripts/build_release.py --before "$BUILD_BEFORE" --after "$BUILD_AFTER"

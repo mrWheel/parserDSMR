@@ -22,8 +22,8 @@
 #   (.github/workflows/recover-release.yml). Recovery runs the current,
 #   corrected publication logic against the exact source of the release tag,
 #   publishes only confirmed-missing package versions, preserves the release
-#   tag and any existing GitHub Release, and requires the production
-#   environment approval. --resume X.Y.Z --dry-run is a strictly read-only
+#   tag and any existing GitHub Release, and then continues automatically after
+#   the exact local confirmation. --resume X.Y.Z --dry-run is a strictly read-only
 #   inspection that prints the full recovery plan. See publish.md (Recovery).
 #
 # The version source of truth is PROG_VERSION in
@@ -793,22 +793,21 @@ def gh_secrets_configured():
 
 
 def gh_environment_protected():
-    """Return (status, detail) for the production environment protection."""
+    """Verify that production exists without a manual approval gate."""
     if not gh_available():
         return UNAVAILABLE, "gh not on PATH"
     code, output = run_command(
         ["gh", "api", "repos/mrWheel/parserDSMR/environments/production",
-         "--jq", ".protection_rules | length"]
+         "--jq",
+         "[.protection_rules[] | select(.type == \"required_reviewers\" or "
+         ".type == \"wait_timer\") | .type] | join(\",\")"]
     )
     if code != 0:
         return UNAVAILABLE, "could not query the production environment"
-    try:
-        rule_count = int(output.strip() or "0")
-    except ValueError:
-        return UNAVAILABLE, "unexpected environment response"
-    if rule_count == 0:
-        return FAIL, "production environment has no protection rules (add required reviewers)"
-    return PASS, "production environment has %d protection rule(s)" % rule_count
+    approval_gates = output.strip()
+    if approval_gates:
+        return FAIL, "remove manual approval gates: %s" % approval_gates
+    return PASS, "production environment exists without manual approval gates"
 
 
 def gh_release_workflow_exists():
@@ -1361,7 +1360,7 @@ def publication_prerequisites(version):
     checks.append(Check("Publication credentials configured", secret_status, secret_detail))
 
     env_status, env_detail = gh_environment_protected()
-    checks.append(Check("Production environment protected", env_status, env_detail))
+    checks.append(Check("Production environment automatic", env_status, env_detail))
 
     workflow_status, workflow_detail = gh_release_workflow_exists()
     checks.append(Check("Release workflow available", workflow_status, workflow_detail))
@@ -1913,7 +1912,8 @@ def cmd_resume(target, dry_run=False):
     recovery workflow runs the current, corrected publication logic against
     the exact source of the release tag, publishes only confirmed-missing
     package versions, and preserves the release tag and any existing GitHub
-    Release behind the production environment approval.
+    Release. The workflow continues automatically after the exact local
+    confirmation.
 
     With dry_run=True this is a strictly read-only inspection: nothing is
     dispatched, created, pushed or modified.
@@ -2075,8 +2075,8 @@ def cmd_resume(target, dry_run=False):
         for reason in blocked:
             info("  - %s" % reason)
     info("")
-    info("Required owner authorization: production environment approval on the")
-    info("dispatched workflow run. The release tag is preserved untouched.")
+    info("Required owner authorization: exact RESUME %s confirmation in publish.py." % target)
+    info("No later GitHub approval is required. The release tag is preserved untouched.")
 
     if not blocked and not will_publish and not will_create:
         info("")
@@ -2122,9 +2122,10 @@ def cmd_resume(target, dry_run=False):
     info("Workflows:    https://github.com/mrWheel/parserDSMR/actions/workflows/%s"
          % RECOVERY_WORKFLOW)
     info("")
-    info("Review the run and approve the production deployment when GitHub requests")
-    info("it. The recovery publishes only confirmed-missing packages from the exact")
-    info("source of %s and preserves the existing tag and GitHub Release." % tag)
+    info("No further GitHub approval is required. The recovery continues")
+    info("automatically after this confirmation, publishes only confirmed-missing")
+    info("packages from the exact source of %s, and preserves the existing tag" % tag)
+    info("and GitHub Release.")
 
 
 def confirm_resume(target):
@@ -2134,8 +2135,7 @@ def confirm_resume(target):
     info("This dispatches the recovery workflow on GitHub Actions. It republishes")
     info("only confirmed-missing packages from the exact source of the release tag,")
     info("never recreates or moves the tag, and preserves an existing GitHub")
-    info("Release. The run requires production environment approval before any")
-    info("upload.")
+    info("Release. The run continues automatically after this confirmation.")
     expected = "RESUME %s" % target
     info("")
     info("Type %s to continue:" % expected)
@@ -2199,7 +2199,7 @@ RECOVERY (partially published releases)
   publication logic against the exact source of the release tag. It publishes
   only confirmed-missing package versions, skips (never overwrites) versions
   that are already published, preserves an existing GitHub Release, and
-  requires the production environment approval on GitHub. The workflow URL is
+  continues automatically after this confirmation. The workflow URL is
   displayed after dispatch. If everything is already published, --resume
   reports that no recovery is necessary and dispatches nothing.
 
@@ -2233,14 +2233,14 @@ RECOMMENDED ORDER (recovering a partially published release)
   1. python3 scripts/publish.py --status
   2. python3 scripts/publish.py --resume 1.0.1 --dry-run
   3. python3 scripts/publish.py --resume 1.0.1     # type: RESUME 1.0.1
-  4. Open the displayed workflow URL and approve the production deployment.
+  4. Monitor the displayed workflow URL; no second approval is required.
   5. python3 scripts/publish.py --status
 
 PREREQUISITES
   Tests:    idf.py (ESP-IDF terminal), arduino-cli, arduino-lint, pio ($PIO).
   Publish:  gh authenticated with push rights and repository admin rights;
             the ESPIDF_COMPONENT_REGISTRY_TOKEN and PLATFORMIO_AUTH_TOKEN secrets
-            configured; the production environment protected with required reviewers.
+            configured; the production environment free of manual approval gates.
   Recover:  gh authenticated with workflow-dispatch rights; the recovery
             workflow merged into main.
 

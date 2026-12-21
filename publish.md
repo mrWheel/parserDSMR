@@ -1,5 +1,5 @@
 <!--
- fileVersion: [4] 21-12-2026 - 13:10
+ fileVersion: [5] 21-12-2026 - 15:58
 
  publish.md - the authoritative publishing guide for parserDSMR
  Copyright (C) 2026  Willem Aandewiel (mrWheel)
@@ -402,41 +402,28 @@ configured.
 
 ## 12. GitHub Environment configuration
 
-The two registry publish jobs of the publication pipeline run behind the
-`production` environment:
+The two registry publish jobs of the publication pipeline use the `production`
+environment:
 
 ```yaml
 environment: production
 ```
 
-This applies to both the normal release runs (`release.yml`) and the recovery
-runs (`recover-release.yml`): every registry upload — normal or recovery —
-waits for the same human approval.
+This environment keeps registry jobs visibly associated with production, but
+it must not have required reviewers or a wait timer. The sole human approval
+gate is the exact version-specific confirmation in `publish.py`:
 
-**Declaring the environment does not by itself require approval.** To enforce a
-human gate, configure required reviewers:
+- `PUBLISH X.Y.Z` for a new official release;
+- `RESUME X.Y.Z` for recovery.
 
-1. Open **Settings → Environments** in the repository.
-2. Select `production` (create it if missing).
-3. Enable **Required reviewers** and add yourself (or a team).
-4. Save.
+After that confirmation, the normal or recovery workflow continues
+automatically. `publish.py --publish --dry-run` and `--resume --dry-run` also
+verify that the environment exists and has no manual approval gates.
 
-Now every run that reaches a `production` job waits for approval. Approve a
-pending run from its Actions page (the URL is displayed by `publish.py` after
-a dispatch) or from **Settings → Environments → production → Pending
-deployments**.
-
-Two cautions:
-
-- Do **not** rely on environment approval as the only authorization. The Arduino
-  Library Manager can index the pushed tag before the publish jobs are approved
-  or finished. The real authorization gate is the explicit `PUBLISH X.Y.Z`
-  confirmation in `publish.py --publish` (or `RESUME X.Y.Z` for recovery).
-- `can_admins_bypass` is currently **disabled** (verified 2026-12-21 via
-  `gh api repos/mrWheel/parserDSMR/environments/production`): repository
-  administrators cannot bypass the production protection, so the required
-  reviewer approval cannot be circumvented. (This setting defaults to true on
-  new environments; re-verify it after any environment change.)
+Only the repository owner can enter the release and recovery workflow paths;
+the workflow checks reject other actors before publication. All existing CI,
+version, tag, registry-state, package-content and authentication checks
+remain mandatory. Direct workflow dispatch does not bypass those validations.
 
 ## 13. Complete command-line reference for `publish.py`
 
@@ -470,7 +457,7 @@ uploads.
 official release (section 34). It never re-tags, never republishes an existing
 version and never touches the release tag or an existing GitHub Release. It
 dispatches the recovery workflow only after the exact `RESUME X.Y.Z`
-confirmation and the production environment approval.
+confirmation. The recovery then runs automatically without a second approval.
 
 Each command is detailed in sections 14–27 and 34.
 
@@ -482,16 +469,17 @@ A new official release:
 2. `--prepare X.Y.Z` — synchronize, test, package, validate.
 3. Review, commit, open a PR, merge into `main`; wait for CI.
 4. `--publish --dry-run` — preflight without side effects.
-5. `--publish` — confirm with `PUBLISH X.Y.Z`; the tag is pushed.
-6. Approve the production deployment on GitHub; `--status` to verify.
+5. `--publish` — confirm with `PUBLISH X.Y.Z`; the tag is pushed and publication
+   continues automatically.
+6. Monitor the displayed Actions run; use `--status` to verify the result.
 
 Recovering a partially published release (section 34):
 
 1. `--status` — it reports the partial publication and the recommended command.
 2. `--resume X.Y.Z --dry-run` — read-only recovery plan.
 3. `--resume X.Y.Z` — confirm with `RESUME X.Y.Z`; the recovery workflow is
-   dispatched and its URL is displayed.
-4. Approve the production deployment on GitHub; `--status` to verify.
+   dispatched and continues automatically.
+4. Monitor the displayed Actions run; use `--status` to verify the result.
 
 ## 14. Running without parameters
 
@@ -923,7 +911,7 @@ The recovery mechanism therefore uses a **dedicated workflow**
 - never triggers automatically — only by explicit `workflow_dispatch` with an
   official `X.Y.Z` version, normally dispatched by `publish.py --resume`;
 - validates its inputs independently of `publish.py` (a direct dispatch
-  bypasses no safety check and no production approval);
+  bypasses no safety check) and accepts only repository-owner dispatches;
 - uses the same concurrency group as `release.yml` for the same tag, so a
   normal publication and a recovery of one release can never overlap;
 - never cleans up previous development builds (that only happens after a
@@ -952,7 +940,8 @@ complete recovery plan:
   existing GitHub Release) and the steps that will be **executed**
   (`WOULD PUBLISH`, `WOULD CREATE`);
 - any **blocking conditions** (`BLOCKED`);
-- the required owner authorization (production environment approval).
+- the required owner authorization: the exact `RESUME X.Y.Z` confirmation in
+  `publish.py`; no later GitHub approval is required.
 
 The dry-run output uses the states `PASS`, `FAIL`, `UNAVAILABLE`, `SKIP`,
 `WOULD PUBLISH`, `WOULD CREATE` and `BLOCKED`. A real run revalidates
@@ -966,9 +955,9 @@ python3 scripts/publish.py --resume 1.0.1
 
 The command recomputes the plan, requires the exact confirmation
 `RESUME 1.0.1` (a bare Enter or anything else cancels), and then dispatches
-the recovery workflow on `main` and displays its run URL. Open that URL,
-review the plan, and **approve the production deployment** when GitHub
-requests it. Only then does any upload happen.
+the recovery workflow on `main` and displays its run URL. The recovery
+continues automatically; monitor that URL for the result. No second approval
+is required.
 
 If every publication step is already complete, `--resume` reports that no
 recovery is necessary and exits successfully **without dispatching anything**.
@@ -1084,8 +1073,9 @@ reusing an old tag or version.
   `gh secret set PLATFORMIO_AUTH_TOKEN`.
 - A publish job fails with "the ... secret is not set" → the same; the secret
   must exist before the tag is pushed.
-- `--publish` aborts with "Production environment protected: FAIL" → configure
-  required reviewers on the `production` environment (section 12).
+- `--publish` reports "Production environment automatic: FAIL" → remove
+  required reviewers and wait timers from the `production` environment
+  (section 12). Keep the environment itself.
 - `gh` is not authenticated → run `gh auth login` with `repo` and `workflow`
   scopes.
 - `--resume` aborts with "the recovery workflow is not available on main" →
@@ -1093,8 +1083,9 @@ reusing an old tag or version.
   (section 34).
 - `--resume` reports blocking conditions → see *Blocking conditions* in
   section 34 for what each one means and how to resolve it.
-- A recovery run waits for approval → approve the production deployment on
-  the run page (section 12); `publish.py --resume` displayed the URL.
+- A recovery run waits for approval → the `production` environment still has a
+  required reviewer or wait timer. Remove that manual gate, then start a new
+  recovery dispatch. Do not rerun an old workflow definition.
 
 ## 37. Troubleshooting failed tests
 
@@ -1195,7 +1186,7 @@ python3 scripts/publish.py --resume 1.0.1   # type: RESUME 1.0.1
 #    - github-release finds the existing Release and preserves it.
 #    - Arduino is not a publish step; it is already indexed.
 
-# 4. Open the displayed workflow URL and approve the production deployment.
+# 4. Monitor the displayed workflow URL; no second approval is required.
 
 # 5. Verify each channel (section 33). Do NOT re-tag or republish 1.0.1.
 python3 scripts/publish.py --status

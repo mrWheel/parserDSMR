@@ -1,5 +1,5 @@
 <!--
- fileVersion: [3] 21-12-2026 - 10:41
+ fileVersion: [4] 21-12-2026 - 13:10
 
  publish.md - the authoritative publishing guide for parserDSMR
  Copyright (C) 2026  Willem Aandewiel (mrWheel)
@@ -49,14 +49,16 @@ development build pre-release when a `PROG_BUILD` increment reaches `main`
 
 | Channel | How a version reaches it | Who publishes |
 |---|---|---|
-| ESP Component Registry | `compote component upload` from a pushed release tag | GitHub Actions (`release.yml`) — the only mechanism |
-| PlatformIO Registry | `pio pkg publish` from a pushed release tag | GitHub Actions (`release.yml`) — the only mechanism |
+| ESP Component Registry | `compote component upload` from the release tag source | GitHub Actions — the shared publication pipeline (`publish-pipeline.yml`), used by `release.yml` (tag push) and `recover-release.yml` (recovery) |
+| PlatformIO Registry | `pio pkg publish` from the release tag source | GitHub Actions — the same shared pipeline; never twice for one version |
 | Arduino Library Manager | indexes the pushed Git tag automatically (about one hour) | external service; not a publish step |
 
 `scripts/publish.py` never uploads to the ESP Component Registry or the
 PlatformIO Registry, and never creates the GitHub Release. The only
 irreversible action it can perform is creating and pushing an explicitly
-authorized release tag — and that tag is what triggers `release.yml`.
+authorized release tag — and that tag is what triggers `release.yml`. A
+partially published release is recovered with `publish.py --resume X.Y.Z`,
+which dispatches the recovery workflow (section 34).
 
 Development build releases (section 8) are a separate, GitHub-only category:
 `build-release.yml` creates them from `PROG_BUILD` increments, and the
@@ -87,7 +89,12 @@ parserDSMR/
 ├── test/                      host tests, fixtures, PlatformIO test sources
 ├── .github/workflows/
 │   ├── ci.yml                 continuous integration (never publishes)
-│   ├── release.yml            the release pipeline (the sole publisher)
+│   ├── release.yml            tag push trigger; calls the shared pipeline
+│   ├── publish-pipeline.yml   the shared publication pipeline (the sole
+│   │                          publisher; used by release.yml and the
+│   │                          recovery workflow)
+│   ├── recover-release.yml    workflow_dispatch recovery of partially
+│   │                          published releases (section 34)
 │   └── build-release.yml      GitHub-only development build releases
 ├── .development               empty marker file; present during development
 ├── testResults.md             test approach + latest recorded results
@@ -268,9 +275,9 @@ every other rule stays enforced.
 
 Development build tags never trigger publication to either registry:
 
-- Only strict `vX.Y.Z` tags enter the official publication workflow.
-  `release.yml` classifies every pushed tag with
-  `scripts/build_release.py --classify`; development build tags are reported
+- Only strict `vX.Y.Z` tags enter the official publication pipeline. The
+  pipeline classifies every tag (with the same patterns as
+  `scripts/build_release.py --classify`); development build tags are reported
   and every publication job is skipped, so a build tag never produces a
   failed official run and never reaches the ESP Component Registry or the
   PlatformIO Registry.
@@ -290,13 +297,17 @@ successfully:
 - The new official release is created without a build suffix (the existing
   `release.yml` flow).
 - After the official GitHub Release exists, the `cleanup-build-releases` job
-  of `release.yml` deletes the development build releases **and** their Git
-  tags whose base version is older than the new official version. Official
-  releases and official tags are never deleted, and build releases of the new
-  version are kept.
+  of the publication pipeline deletes the development build releases **and**
+  their Git tags whose base version is older than the new official version.
+  Official releases and official tags are never deleted, and build releases
+  of the new version are kept.
 - If the official publication fails or remains incomplete, the cleanup job
   does not run and the existing development build releases and tags are
   preserved. The cleanup is idempotent and safe to rerun.
+- **Recovery never cleans up.** While an official publication is being
+  completed by the recovery workflow (section 34), previous development
+  build releases and tags are always preserved; the recovery pipeline runs
+  with cleanup disabled.
 
 ## 9. Required tools and dependencies
 
@@ -316,33 +327,60 @@ For the local test commands (`--test`, `--prepare`, `--package`):
 `publish.py` itself uses only the Python 3 standard library. A tool that is
 missing is reported as `UNAVAILABLE` and never counts as a pass.
 
+### Activating the ESP-IDF environment
+
+`idf.py` and `compote` ship inside the ESP-IDF Python environment and are only
+on `PATH` after the environment has been activated. Either use the ESP-IDF
+terminal shipped with the VS Code ESP-IDF extension, or activate it in a
+shell:
+
+```sh
+. ~/.espressif/tools/activate_idf_v6.0.2.sh    # local ESP-IDF 6.0.2 install
+```
+
+In the GitHub Actions publication jobs the same initialization happens inside
+the `espressif/idf:v6.0.2` container before `compote` is invoked:
+
+```sh
+. "${IDF_PATH:-/opt/esp/idf}/export.sh"
+command -v compote
+```
+
+The pipeline verifies that the environment is operational and that `compote`
+is available before it packs or uploads anything; a missing tool or credential
+aborts the job with a clear diagnostic before any publication attempt.
+
 ## 10. Required GitHub permissions
 
 The repository owner must be able to:
 
 - push release tags to `main`'s repository;
-- read and re-run GitHub Actions workflow runs;
+- read GitHub Actions workflow runs and dispatch the recovery workflow
+  (`workflow_dispatch` on `recover-release.yml`);
 - read repository secrets and manage the `production` environment;
-- create GitHub Releases (the workflow uses the built-in `GITHUB_TOKEN` with
+- create GitHub Releases (the pipeline uses the built-in `GITHUB_TOKEN` with
   `contents: write`).
 
-The `GITHUB_TOKEN` used by `release.yml` needs `contents: read` for checkout
-and `contents: write` for the GitHub Release and cleanup jobs. The validation
-job needs `checks: read` and `actions: read` to verify the CI results of the
-tagged commit. `build-release.yml` needs `contents: write` to create
-development build tags and releases with the built-in `GITHUB_TOKEN`.
+The `GITHUB_TOKEN` used by the publication pipeline needs `contents: read`
+for checkout and `contents: write` for the GitHub Release and cleanup jobs.
+The validation job needs `checks: read` and `actions: read` to verify the CI
+results of the tagged commit. `release.yml` and `recover-release.yml` declare
+these permissions as their top-level ceiling for the reusable pipeline; the
+pipeline's jobs declare their own least-privilege permissions.
+`build-release.yml` needs `contents: write` to create development build tags
+and releases with the built-in `GITHUB_TOKEN`.
 
 ## 11. Required GitHub Secrets
 
-`release.yml` reads two secrets. **They are not configured yet** — this is an
-outstanding prerequisite before the first automatic publication:
+The publication pipeline reads two secrets. **Both are configured** (verified
+with `publish.py --status`, which reports `Secrets: PASS`):
 
 | Secret | Used by | How to obtain |
 |---|---|---|
 | `ESPIDF_COMPONENT_REGISTRY_TOKEN` | `compote config set --api-token` | Espressif Component Registry account → API token |
 | `PLATFORMIO_AUTH_TOKEN` | `pio pkg publish` | PlatformIO account → auth token (`pio account` / platformio.org) |
 
-Configure them in **Settings → Secrets and variables → Actions**:
+To (re)configure them in **Settings → Secrets and variables → Actions**:
 
 ```sh
 gh secret set ESPIDF_COMPONENT_REGISTRY_TOKEN
@@ -352,24 +390,28 @@ gh secret set PLATFORMIO_AUTH_TOKEN
 (The commands prompt for the value securely; the value is never printed.)
 
 `publish.py --publish` verifies that both secrets exist before it will create a
-tag. **Until they are set, automatic publication to either registry is not
-operational.** The repository owner currently has a working authenticated
-PlatformIO CLI session, but the `PLATFORMIO_AUTH_TOKEN` required by GitHub
-Actions has not been obtained yet. Do not treat PlatformIO auto-publication as
-working until the secret is configured and a publication has been verified.
+tag, and each publish job verifies its own token before any publication
+attempt. A missing secret aborts the job with a clear diagnostic.
 
 Credential names were verified against the tools: `compote` authenticates with
 `compote config set --api-token <token>`, and PlatformIO Core reads
 `PLATFORMIO_AUTH_TOKEN` from the environment. Secrets are never printed, logged
-or committed.
+or committed. Do not recreate or replace the existing tokens unless their
+validity has actually been disproved; `publish.py --status` verifies they are
+configured.
 
 ## 12. GitHub Environment configuration
 
-The two publish jobs run behind the `production` environment:
+The two registry publish jobs of the publication pipeline run behind the
+`production` environment:
 
 ```yaml
 environment: production
 ```
+
+This applies to both the normal release runs (`release.yml`) and the recovery
+runs (`recover-release.yml`): every registry upload — normal or recovery —
+waits for the same human approval.
 
 **Declaring the environment does not by itself require approval.** To enforce a
 human gate, configure required reviewers:
@@ -379,16 +421,22 @@ human gate, configure required reviewers:
 3. Enable **Required reviewers** and add yourself (or a team).
 4. Save.
 
-Now every run that reaches a `production` job waits for approval.
+Now every run that reaches a `production` job waits for approval. Approve a
+pending run from its Actions page (the URL is displayed by `publish.py` after
+a dispatch) or from **Settings → Environments → production → Pending
+deployments**.
 
 Two cautions:
 
 - Do **not** rely on environment approval as the only authorization. The Arduino
   Library Manager can index the pushed tag before the publish jobs are approved
   or finished. The real authorization gate is the explicit `PUBLISH X.Y.Z`
-  confirmation in `publish.py --publish`.
-- `can_admins_bypass` defaults to true; review it if you want approvals to be
-  unavoidable.
+  confirmation in `publish.py --publish` (or `RESUME X.Y.Z` for recovery).
+- `can_admins_bypass` is currently **disabled** (verified 2026-12-21 via
+  `gh api repos/mrWheel/parserDSMR/environments/production`): repository
+  administrators cannot bypass the production protection, so the required
+  reviewer approval cannot be circumvented. (This setting defaults to true on
+  new environments; re-verify it after any environment change.)
 
 ## 13. Complete command-line reference for `publish.py`
 
@@ -410,9 +458,40 @@ recommended order.
 | `--prepare X.Y.Z` | Full preparation | version files, `testResults.md`, `dist/`; removes `.development`, resets `PROG_BUILD` | yes | yes | no | no |
 | `--publish` | Authorize + push the tag | the tag, then the `.development` restore | no | validate only | push tag + main | **yes** |
 | `--publish --dry-run` | Preflight, no side effects | no | no | validate only | read | no |
-| `--resume X.Y.Z` | Recover a failed release | nothing | no | no | re-run failed jobs | recovery |
+| `--resume X.Y.Z` | Recover a partially published release | nothing | no | no | dispatch the recovery workflow | recovery** |
+| `--resume X.Y.Z --dry-run` | Recovery inspection, no side effects | no | no | no | read | no |
+
+\* `--publish` is the only command that can start a release, and only after
+every prerequisite passes and the owner types the exact `PUBLISH X.Y.Z`
+confirmation. It pushes a tag; GitHub Actions performs the actual registry
+uploads.
+
+\*\* `--resume` is the entry point for recovering a partially published
+official release (section 34). It never re-tags, never republishes an existing
+version and never touches the release tag or an existing GitHub Release. It
+dispatches the recovery workflow only after the exact `RESUME X.Y.Z`
+confirmation and the production environment approval.
 
 Each command is detailed in sections 14–27 and 34.
+
+### Correct order of operations
+
+A new official release:
+
+1. `--status` — inspect the current state.
+2. `--prepare X.Y.Z` — synchronize, test, package, validate.
+3. Review, commit, open a PR, merge into `main`; wait for CI.
+4. `--publish --dry-run` — preflight without side effects.
+5. `--publish` — confirm with `PUBLISH X.Y.Z`; the tag is pushed.
+6. Approve the production deployment on GitHub; `--status` to verify.
+
+Recovering a partially published release (section 34):
+
+1. `--status` — it reports the partial publication and the recommended command.
+2. `--resume X.Y.Z --dry-run` — read-only recovery plan.
+3. `--resume X.Y.Z` — confirm with `RESUME X.Y.Z`; the recovery workflow is
+   dispatched and its URL is displayed.
+4. Approve the production deployment on GitHub; `--status` to verify.
 
 ## 14. Running without parameters
 
@@ -430,14 +509,29 @@ same output is available via `--help`.
 python3 scripts/publish.py --status
 ```
 
-A read-only report: current branch and commit, working-tree state, local vs
-remote `main`, every version field and its consistency, the latest local and
-remote release tags, the latest published version per registry, tool
-availability, publication prerequisites, and the latest CI status.
+A strictly read-only report:
 
-It clearly distinguishes confirmed information from `UNAVAILABLE`. An
-unavailable registry is **not** proof that a version is absent. Secrets and
-tokens are never displayed.
+- current branch and commit, working-tree state, local vs remote `main`;
+- every version field and its consistency, `PROG_VERSION` and `PROG_BUILD`;
+- the current official tag: its local and remote commit (annotated or
+  lightweight), plus the latest local and remote release tags;
+- the published versions per registry, with the reason whenever a registry
+  could not be queried (authentication failure, network failure, tool
+  missing);
+- the release state of the current official version: whether the GitHub
+  Release object exists, whether the `.development` marker is present, and
+  which channels have the version;
+- a recovery assessment: whether the release is partially published, whether
+  recovery is required, whether recovery is blocked, and the exact
+  recommended next command (for example
+  `python3 scripts/publish.py --resume 1.0.1 --dry-run`);
+- tool availability, publication prerequisites (secrets, environment, release
+  and recovery workflows, CI for HEAD) and the latest CI on `main`.
+
+It clearly distinguishes a successful registry query, an existing version, a
+missing version and an unavailable registry. An unavailable registry is
+**not** proof that a version is absent. Secrets and tokens are never
+displayed.
 
 ## 16. Checking version consistency
 
@@ -592,11 +686,12 @@ Before publishing, confirm CI is green for the exact commit you will tag:
 python3 scripts/publish.py --status      # shows the latest CI on main
 ```
 
-The release pipeline re-verifies this itself: `release.yml` checks that all
-required CI checks (`Host tests`, `Version consistency`,
-`ESP-IDF builds (ESP32-S3)`, `Arduino builds and lint`, `PlatformIO matrix`)
-completed successfully **for the exact tagged commit**, and re-runs the host
-tests. It will not rely on a CI result from a different commit.
+The release pipeline re-verifies this itself: the validation job of the
+publication pipeline checks that all required CI checks (`Host tests`,
+`Version consistency`, `ESP-IDF builds (ESP32-S3)`, `Arduino builds and
+lint`, `PlatformIO matrix`) completed successfully **for the exact tagged
+commit**, and re-runs the host tests. It will not rely on a CI result from a
+different commit.
 
 ## 26. Performing a publication dry run
 
@@ -672,11 +767,12 @@ not rewrite `testResults.md`, so the working tree stays clean.
 pushes that tag, then pushes the `.development` marker restore commit to
 `main`. It never force-pushes, never modifies or deletes an existing tag, and
 never creates a different commit under an existing tag. The pushed tag
-triggers `release.yml`, which is the sole publisher to the package registries.
+triggers `release.yml`, which calls the shared publication pipeline — the
+sole publisher to the package registries.
 
 Development build tags (`vX.Y.Z-build-N`) are created exclusively by
-`build-release.yml` from `PROG_BUILD` increments (section 8). `release.yml`
-recognises them and skips official publication for them, and — after a
+`build-release.yml` from `PROG_BUILD` increments (section 8). The pipeline
+classifies them and skips official publication for them, and — after a
 successful official publication — deletes the build releases and tags of
 older versions.
 
@@ -692,7 +788,18 @@ gh run watch
 or open
 `https://github.com/mrWheel/parserDSMR/actions/workflows/release.yml`.
 
-The `report` job summarises the per-channel status at the end of the run.
+After a recovery dispatch (section 34), monitor the recovery run instead:
+
+```sh
+gh run list --workflow recover-release.yml --limit 1
+gh run watch
+```
+
+or open
+`https://github.com/mrWheel/parserDSMR/actions/workflows/recover-release.yml`.
+`publish.py --resume` displays the exact run URL after dispatching.
+
+The `report` job summarises the per-channel status at the end of every run.
 
 ## 30. Espressif publication
 
@@ -700,7 +807,11 @@ The `publish-espidf` job runs in the `espressif/idf:v6.0.2` container behind the
 `production` environment. It first determines the publication state by querying
 the registry API:
 
-- **NOT_PUBLISHED** — it packs with `compote component pack` and uploads with
+- **NOT_PUBLISHED** — it initializes the ESP-IDF environment in the same shell
+  (`. "${IDF_PATH:-/opt/esp/idf}/export.sh"`, which puts `compote` on `PATH`),
+  verifies that `compote` is operational, packs with `compote component pack`,
+  verifies the generated archive (required files present, manifest version
+  matches the release tag), and uploads with
   `compote component upload --namespace mrwheel`.
 - **ALREADY_PUBLISHED_AND_VERIFIED** — the version already exists under
   `mrwheel/parserdsmr`, is not yanked, and its repository matches; it is skipped,
@@ -709,26 +820,40 @@ the registry API:
   repository; the job aborts for manual investigation.
 - **UNKNOWN** — the registry is unreachable; the job aborts rather than guess.
 
-A missing `ESPIDF_COMPONENT_REGISTRY_TOKEN` secret aborts the job with a clear
-diagnostic. The credential is never printed.
+A missing `ESPIDF_COMPONENT_REGISTRY_TOKEN` secret, a missing `compote`, or a
+non-operational ESP-IDF environment aborts the job with a clear diagnostic
+**before** any publication attempt. The credential is never printed.
 
 ## 31. Arduino Library Manager indexing
 
 Arduino is not a publish step. Once the tag is pushed, the Library Manager
 indexer scans tags (about hourly) and picks up the new version automatically,
-provided the tagged commit contains the complete library and passes
-`arduino-lint --library-manager submit --compliance strict`. Verify with:
+provided the library is registered in the Arduino Library Registry and the
+tagged commit contains the complete library. parserDSMR is registered; its
+versions appear in the official index. Verify with:
 
 ```sh
 arduino-cli lib search parserDSMR
 ```
 
+The output ends with a `Versions: [X.Y.Z, ...]` line listing the indexed
+versions. `publish.py --status` parses exactly that line and cross-checks a
+local absence against the authoritative index
+(`https://downloads.arduino.cc/libraries/library_index.json`), because the
+local `arduino-cli` cache can be stale. An `UNAVAILABLE` report means the
+index could not be queried — it is **never** automatically described as an
+indexing delay; only a confirmed absence in both sources means "not indexed
+yet". The status report states the evidence behind every verdict.
+
 Because indexing happens independently of the publish jobs, it can complete
-before or after them. Report and verify it separately.
+before or after them. Report and verify it separately. Recovery never
+publishes to Arduino and never blocks on it; it only reports the index state.
 
 As an additional safeguard, development build tags only ever exist on commits
 that carry the empty `.development` marker file, and official tags never do
 (section 8). This keeps development builds out of the Arduino Library Registry.
+The marker safeguard is verified for the tagged commit during recovery as
+well: an official release tag that carries the marker blocks recovery.
 
 ## 32. PlatformIO publication
 
@@ -736,17 +861,21 @@ The `publish-platformio` job installs PlatformIO, determines the state via
 `pio pkg search parserDSMR`, and then:
 
 - **NOT_PUBLISHED** — runs `scripts/package-platformio.sh`, validates the
-  generated tarball, and publishes it with `pio pkg publish` (the exact
+  generated tarball (required files, forbidden content, manifest version
+  matches the release tag), and publishes it with `pio pkg publish` (the exact
   `parserDSMR-X.Y.Z.tar.gz`, never a glob).
 - **ALREADY_PUBLISHED_AND_VERIFIED** — the target version is the current
   PlatformIO release; it is skipped, never overwritten.
+- **CONFLICT** — the target version is older than the latest published
+  version. The CLI only reports the latest version, so the state of an older
+  one cannot be confirmed; the job aborts for manual investigation instead of
+  guessing.
 - **UNKNOWN** — the registry could not be queried; the job aborts.
 
 PlatformIO never allows a published name/version combination to be reused, so a
 version is never silently replaced. A missing `PLATFORMIO_AUTH_TOKEN` secret
-aborts the job with a clear diagnostic. **This token is an outstanding
-prerequisite** (section 11); until it is configured, automatic PlatformIO
-publication is not operational.
+aborts the job with a clear diagnostic before any publication attempt. The
+secret is configured (section 11).
 
 ## 33. Verifying public availability
 
@@ -763,40 +892,171 @@ Distinguish: publication *accepted* (workflow succeeded), publication
 *processed* (registry registered it), and package *publicly available* (install
 / search finds it).
 
-## 34. Recovering from partially failed publications
+## 34. Recovery
 
 Publication to three channels is not atomic. One channel may succeed while
-another fails. `release.yml` is designed for safe retries:
+another fails, and the original GitHub Actions run that failed may have been
+written by an older version of the publication logic. This section explains
+how to recover a partially published official release — and how to do it
+without touching the release tag, the published versions, or the version
+numbers.
 
-- Each publish job determines its own state first and skips an already
-  published, verified version, so a re-run never duplicates a successful step.
-- Concurrency is serialised per tag, so retries cannot collide.
-- The GitHub Release is created only after both registry publishes succeed.
+### Why re-running the failed run is not enough
 
-To recover, inspect the failed release:
+A GitHub Actions rerun re-executes the **original** workflow definition from
+the **original** commit. It does not pick up corrections made on `main`
+afterwards. The `v1.0.1` run, for example, failed because the publication
+logic at that tag predated the current safeguards (ESP-IDF environment
+initialization before `compote`, duplicate-publication detection, build-tag
+classification). Re-running it would repeat the same failures.
+
+The recovery mechanism therefore uses a **dedicated workflow**
+(`.github/workflows/recover-release.yml`) that:
+
+- runs the **current, corrected** publication logic (the shared
+  `publish-pipeline.yml`, resolved from `main`);
+- checks out the **exact source code** referenced by the original release tag
+  (annotated and lightweight tags are both handled; the tag object is peeled
+  to its commit);
+- keeps the current workflow tooling separate from the historical release
+  source files;
+- never triggers automatically — only by explicit `workflow_dispatch` with an
+  official `X.Y.Z` version, normally dispatched by `publish.py --resume`;
+- validates its inputs independently of `publish.py` (a direct dispatch
+  bypasses no safety check and no production approval);
+- uses the same concurrency group as `release.yml` for the same tag, so a
+  normal publication and a recovery of one release can never overlap;
+- never cleans up previous development builds (that only happens after a
+  complete official publication through the normal flow).
+
+### Inspecting a release: the recovery plan
+
+```sh
+python3 scripts/publish.py --resume 1.0.1 --dry-run
+```
+
+The dry run is **strictly read-only**: it changes no files, no versions, no
+tags, no releases, no registries, and dispatches nothing. It prints the
+complete recovery plan:
+
+- the requested version and release tag;
+- the local and remote tag commits (they must agree; a disagreement blocks);
+- the current main HEAD — shown for context only; recovery never packages it;
+- the original release workflow run (id and conclusion), or that none was
+  found;
+- historical workflow compatibility — whether the workflow stored at the tag
+  contains the current publication safeguards (if not, rerunning it is
+  reported as insufficient);
+- the state of every registry and of the GitHub Release;
+- the publication steps that will be **skipped** (already published versions,
+  existing GitHub Release) and the steps that will be **executed**
+  (`WOULD PUBLISH`, `WOULD CREATE`);
+- any **blocking conditions** (`BLOCKED`);
+- the required owner authorization (production environment approval).
+
+The dry-run output uses the states `PASS`, `FAIL`, `UNAVAILABLE`, `SKIP`,
+`WOULD PUBLISH`, `WOULD CREATE` and `BLOCKED`. A real run revalidates
+everything from scratch; it never trusts a previous dry run.
+
+### Recovering for real
 
 ```sh
 python3 scripts/publish.py --resume 1.0.1
 ```
 
-`--resume` inspects the existing tag and the associated workflow run, reports
-the status of each channel, and — after an explicit `RESUME X.Y.Z`
-confirmation — re-runs only the **failed** jobs of that same run, against the
-same tagged commit. It never re-tags, never creates a different commit under an
-existing tag, never deletes or recreates a tag, and never republishes a version
-that is already published. If a published version cannot be reliably associated
-with the expected release, it stops and requires manual investigation instead of
-treating an unrelated version as successful.
+The command recomputes the plan, requires the exact confirmation
+`RESUME 1.0.1` (a bare Enter or anything else cancels), and then dispatches
+the recovery workflow on `main` and displays its run URL. Open that URL,
+review the plan, and **approve the production deployment** when GitHub
+requests it. Only then does any upload happen.
 
-**Worked example — the real `v1.0.1` situation.** The `v1.0.1` release run
-failed because the registry secrets were not configured: the ESP Component
-Registry never received `1.0.1`, while `1.0.1` was published to PlatformIO
-manually. With the secrets now configured, recovering `v1.0.1` works as follows:
+If every publication step is already complete, `--resume` reports that no
+recovery is necessary and exits successfully **without dispatching anything**.
 
-- `publish-espidf` sees `1.0.1` is **NOT_PUBLISHED** → packs and uploads it.
+What recovery does and does not do:
+
+- publishes only package versions that are **confirmed missing** on their
+  registry;
+- skips (never overwrites, never replaces) versions that already exist;
+- preserves an existing GitHub Release with its notes and assets — it is
+  verified, not recreated;
+- preserves the release tag exactly: never recreated, moved, deleted or
+  force-pushed;
+- never changes `PROG_VERSION`, `PROG_BUILD` or any version metadata;
+- never packages the current main HEAD under an older official version;
+- never cleans up development build releases while publication is incomplete;
+- reports the final publication status of every registry in the run summary.
+
+### Blocking conditions
+
+Recovery refuses to dispatch (and says so) when:
+
+- **the local and remote release tags point at different commits** —
+  reconcile them manually first (`git fetch origin --tags`, or repair the
+  local tag); this tool never moves or deletes a tag, and a remote tag is
+  never deleted to make a disagreement disappear;
+- **a registry could not be queried** — absence cannot be confirmed, so
+  nothing is published; retry the dry run when the registry is reachable;
+- **the GitHub Release status could not be verified** — check `gh auth status`
+  and the repository, then retry;
+- **the version fields in the tagged tree disagree with the requested
+  version** — the tag does not point at the source of that official version;
+  investigate which commit the release was actually built from before doing
+  anything else;
+- **the `.development` marker is present in the tagged tree** — an official
+  release tag must never carry it; tags are immutable here, so do not delete
+  the marker from the tag; report the situation and decide on a new version
+  instead;
+- **the recovery workflow is not available on `main`** — merge the recovery
+  workflow change into `main` first.
+
+When recovery is blocked, fix the reported condition and run the dry run
+again. Never work around a block by re-tagging, by publishing a different
+version, or by bumping `PROG_VERSION`.
+
+Note: the Arduino Library Manager index never blocks recovery — it is not a
+publish step. If `--status` reports Arduino as not indexed while the tag is
+pushed, verify the official index (section 31); indexing is external and
+takes about an hour.
+
+### Investigating failed publication workflows manually
+
+```sh
+gh run list --workflow release.yml --limit 5        # recent release runs
+gh run view <run-id> --json headSha,conclusion     # which commit, what failed
+gh run view <run-id> --log-failed                  # the failed steps
+gh run list --workflow recover-release.yml --limit 5
+```
+
+The original run is diagnostic context: `--resume` reports it (or reports
+that none exists), but the recovery workflow re-validates everything itself
+from the tagged source, so recovery does not depend on the historical run.
+
+### Worked example — the real `v1.0.1` situation
+
+The `v1.0.1` release run (workflow run `50620802969`) failed because the
+registry secrets were not configured and the workflow at that tag predated
+the current safeguards. Current state: the ESP Component Registry never
+received `1.0.1`; PlatformIO already has `1.0.1` (published while the secret
+was being arranged); the Arduino Library Manager has indexed `1.0.1`; and a
+GitHub Release for `v1.0.1` already exists. Recovering `v1.0.1`:
+
+```sh
+python3 scripts/publish.py --status                    # reports the partial publication
+python3 scripts/publish.py --resume 1.0.1 --dry-run    # read-only plan
+python3 scripts/publish.py --resume 1.0.1              # type: RESUME 1.0.1
+```
+
+The plan and the recovery run then behave as follows:
+
+- `publish-espidf` sees `1.0.1` is **NOT_PUBLISHED** → packs and uploads it
+  from the exact `v1.0.1` source.
 - `publish-platformio` sees `1.0.1` is **ALREADY_PUBLISHED_AND_VERIFIED** →
   skips it (does not overwrite).
-- Once both succeed, the `github-release` job creates the GitHub Release.
+- Arduino is not a publish step; it is already indexed → reported, skipped.
+- The `github-release` job finds the existing GitHub Release → preserves it
+  (does not recreate or replace it).
+- The run summary reports the final status of every registry.
 
 Do not re-tag `v1.0.1` and do not publish a version that already exists on a
 channel.
@@ -806,9 +1066,13 @@ channel.
 - A tag that already exists locally or remotely blocks `--version`, `--prepare`
   and `--publish` for that version.
 - A version already published on a channel blocks preparation for that version.
-- Existing tags are never modified, deleted or force-pushed.
+- Existing tags are never modified, deleted or force-pushed — also not by
+  recovery (section 34).
 - Existing published packages are never overwritten, deleted or silently
-  replaced.
+  replaced; the publication pipeline and the recovery workflow skip a version
+  they find already published.
+- An existing GitHub Release is preserved: recovery verifies it and reports
+  it, and never recreates or replaces it together with its notes and assets.
 
 If you need to correct a released version, publish a **new** version instead of
 reusing an old tag or version.
@@ -824,6 +1088,13 @@ reusing an old tag or version.
   required reviewers on the `production` environment (section 12).
 - `gh` is not authenticated → run `gh auth login` with `repo` and `workflow`
   scopes.
+- `--resume` aborts with "the recovery workflow is not available on main" →
+  the recovery workflow has not been merged into `main` yet; merge it first
+  (section 34).
+- `--resume` reports blocking conditions → see *Blocking conditions* in
+  section 34 for what each one means and how to resolve it.
+- A recovery run waits for approval → approve the production deployment on
+  the run page (section 12); `publish.py --resume` displayed the URL.
 
 ## 37. Troubleshooting failed tests
 
@@ -901,19 +1172,33 @@ arduino-cli lib search parserDSMR           # about an hour after the tag
 ### Example C — recovering a partially failed publication (1.0.1)
 
 ```sh
-# The v1.0.1 tag exists; its release run failed (secrets were missing).
-# ESP never got 1.0.1; PlatformIO already has 1.0.1 (published manually).
+# The v1.0.1 tag exists; its release run failed (secrets were missing and the
+# workflow at that tag predated the current safeguards). ESP never got 1.0.1;
+# PlatformIO already has 1.0.1; Arduino has indexed 1.0.1; the GitHub Release
+# for v1.0.1 already exists.
 
-# 1. Inspect and safely continue. After configuring the secrets and protecting
-#    the environment, resume the failed jobs of the existing run:
+# 1. Inspect the state; it reports the partial publication and the
+#    recommended command.
+python3 scripts/publish.py --status
+
+# 2. Read-only recovery plan: what would be published, skipped or created,
+#    and anything that blocks recovery.
+python3 scripts/publish.py --resume 1.0.1 --dry-run
+
+# 3. Recover for real. After the exact confirmation, the recovery workflow
+#    is dispatched and its URL is displayed:
 python3 scripts/publish.py --resume 1.0.1   # type: RESUME 1.0.1
 
-#    This re-runs only the failed jobs against the same tagged commit:
+#    The recovery run (current logic, exact v1.0.1 source) then:
 #    - publish-espidf uploads 1.0.1 (it was NOT_PUBLISHED).
 #    - publish-platformio skips 1.0.1 (ALREADY_PUBLISHED_AND_VERIFIED).
-#    - github-release then creates the Release once both succeed.
+#    - github-release finds the existing Release and preserves it.
+#    - Arduino is not a publish step; it is already indexed.
 
-# 2. Verify each channel (section 33). Do NOT re-tag or republish 1.0.1.
+# 4. Open the displayed workflow URL and approve the production deployment.
+
+# 5. Verify each channel (section 33). Do NOT re-tag or republish 1.0.1.
+python3 scripts/publish.py --status
 ```
 
 ---

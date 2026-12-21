@@ -117,3 +117,4 @@ jobs:
       release_tag: ${{ needs.resolve.outputs.release_tag }}
       source_ref: ${{ needs.resolve.outputs.source_ref }}
       cleanup_builds: false
+    secrets: inherit

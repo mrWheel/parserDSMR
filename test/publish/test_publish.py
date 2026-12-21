@@ -1364,6 +1364,14 @@ class TestWorkflowDefinitions(PublishTestBase):
         self.assertIn("uses: ./.github/workflows/publish-pipeline.yml", text)
         self.assertIn("cleanup_builds: false", text)
 
+    def test_publication_workflows_forward_secrets_to_pipeline(self):
+        for name in ("release.yml", "recover-release.yml"):
+            with self.subTest(workflow=name):
+                text = self._read(name)
+                self.assertIn(
+                    "uses: ./.github/workflows/publish-pipeline.yml", text)
+                self.assertIn("secrets: inherit", text)
+
     def test_release_and_recovery_share_one_concurrency_group(self):
         release = self._read("release.yml")
         recover = self._read("recover-release.yml")
